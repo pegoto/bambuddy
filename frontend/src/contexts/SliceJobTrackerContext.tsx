@@ -20,6 +20,7 @@ import { useToast } from './ToastContext';
 import { useAuth } from './AuthContext';
 import { AlertModal } from '../components/AlertModal';
 import { PrintModal } from '../components/PrintModal';
+import type { VariantCandidate } from '../components/PrintModal/VariantCandidates';
 
 interface TrackedJob {
   id: number;
@@ -29,6 +30,17 @@ interface TrackedJob {
 
 interface SliceJobTrackerContextValue {
   trackJob: (id: number, kind: 'libraryFile' | 'archive', sourceName: string) => void;
+  /** Slice for several printers (#3838): once every job is done, group the
+   *  sliced files as versions of one job, in the order given. */
+  groupWhenDone: (jobIds: number[], name: string) => void;
+}
+
+/** Jobs of one "slice for several printers" run, waiting to be grouped (#3838). */
+interface PendingGroup {
+  jobIds: number[];
+  name: string;
+  /** job id -> the sliced library file, or null when that slice failed. */
+  results: Map<number, number | null>;
 }
 
 const SliceJobTrackerContext = createContext<SliceJobTrackerContextValue | null>(null);
@@ -46,6 +58,8 @@ interface PrintTarget {
   libraryFileId?: number;
   archiveId?: number;
   name: string;
+  /** A version group made by slicing for several printers (#3838): queued as alternatives. */
+  variantFiles?: VariantCandidate[];
 }
 
 /** Decode percent-encoded characters in a filename so the toast doesn't
@@ -108,6 +122,79 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
   // once per job no matter how many callers reach it — see the poll loop
   // below for how more than one used to.
   const finishedRef = useRef<Set<number>>(new Set());
+
+  // Runs of "slice for several printers" (#3838) still waiting on a job.
+  const pendingGroupsRef = useRef<PendingGroup[]>([]);
+  const groupWhenDone = useCallback((jobIds: number[], name: string) => {
+    if (jobIds.length < 2) return;
+    pendingGroupsRef.current.push({ jobIds, name, results: new Map() });
+  }, []);
+
+  // Record a finished job against its run; the last one to finish groups the files.
+  const settleGroupMember = useCallback(
+    (jobId: number, fileId: number | null) => {
+      const group = pendingGroupsRef.current.find((g) => g.jobIds.includes(jobId));
+      if (!group) return;
+      group.results.set(jobId, fileId);
+      if (group.results.size < group.jobIds.length) return;
+      pendingGroupsRef.current = pendingGroupsRef.current.filter((g) => g !== group);
+      const fileIds = group.jobIds
+        .map((id) => group.results.get(id))
+        .filter((id): id is number => id != null);
+      if (fileIds.length < 2) {
+        if (fileIds.length === 1) {
+          showToast(
+            t('slice.several.notGrouped', 'Only one printer sliced {{name}}, so it was not grouped', {
+              name: prettifyFilename(group.name),
+            }),
+            'warning',
+          );
+        }
+        return;
+      }
+      api
+        .createVariantGroup(fileIds.map((id) => ({ library_file_id: id })))
+        .then((created) => {
+          queryClient.invalidateQueries({ queryKey: ['library-files'] });
+          const can = hasPermissionRef.current;
+          const variantFiles: VariantCandidate[] = created.members.map((m) => ({
+            id: m.library_file_id,
+            filename: m.filename,
+            sliced_for_model: m.target_model,
+            clears_plate: m.clears_plate,
+          }));
+          const message = t('slice.several.grouped', 'Sliced {{name}} for {{models}}, grouped as versions', {
+            name: prettifyFilename(group.name),
+            models: created.members.map((m) => m.target_model).join(' + '),
+          });
+          if (can('queue:create')) {
+            showToast(message, 'success', {
+              action: {
+                label: t('slice.addToQueue', 'Add to queue'),
+                onClick: () =>
+                  setPrintTarget({
+                    libraryFileId: variantFiles[0].id,
+                    // Named as the File Manager names a cross-model job.
+                    name: `${variantFiles[0].filename} ${t('common.plusNMore', { count: variantFiles.length - 1 })}`,
+                    variantFiles,
+                  }),
+              },
+              durationMs: COMPLETED_TOAST_MS,
+            });
+          } else {
+            showToast(message, 'success');
+          }
+        })
+        .catch((err: unknown) => {
+          const detail = err instanceof Error ? err.message : String(err);
+          showToast(
+            t('slice.several.groupFailed', 'Sliced, but grouping as versions failed: {{detail}}', { detail }),
+            'error',
+          );
+        });
+    },
+    [queryClient, showToast, t],
+  );
 
   const renderProgressToast = useCallback(
     (job: TrackedJob) => {
@@ -224,8 +311,10 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
           (result && 'archive_ids' in result ? result.archive_ids?.length : undefined);
         const severalFiles = !!fileCount && fileCount > 1;
         const can = hasPermissionRef.current;
+        // A job of a "slice for several printers" run is queued as the group, not alone (#3838).
+        const inGroup = pendingGroupsRef.current.some((g) => g.jobIds.includes(job.id));
         const target: PrintTarget | null =
-          !result || severalFiles || !can('queue:create')
+          !result || severalFiles || inGroup || !can('queue:create')
             ? null
             : state.kind === 'archive'
               ? 'archive_id' in result && result.archive_id && (can('archives:reprint_own') || can('archives:reprint_all'))
@@ -265,7 +354,12 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
             'warning',
           );
         }
+        settleGroupMember(
+          job.id,
+          !severalFiles && result && 'library_file_id' in result && result.library_file_id ? result.library_file_id : null,
+        );
       } else if (state.status === 'failed') {
+        settleGroupMember(job.id, null);
         setSliceError({
           name: prettifyFilename(job.sourceName),
           detail: state.error_detail || t('slice.failed'),
@@ -276,7 +370,7 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
       queryClient.invalidateQueries({ queryKey: ['library-files'] });
       queryClient.invalidateQueries({ queryKey: ['archives'] });
     },
-    [dismissToast, queryClient, showToast, t],
+    [dismissToast, queryClient, settleGroupMember, showToast, t],
   );
 
   // Status polling. Updates phase on each successful poll and triggers
@@ -341,7 +435,7 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
   }, [activeJobs.length, renderProgressToast]);
 
   return (
-    <SliceJobTrackerContext.Provider value={{ trackJob }}>
+    <SliceJobTrackerContext.Provider value={{ trackJob, groupWhenDone }}>
       {children}
       {printTarget && (
         <PrintModal
@@ -349,6 +443,7 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
           mode="create"
           libraryFileId={printTarget.libraryFileId}
           archiveId={printTarget.archiveId}
+          variantFiles={printTarget.variantFiles}
           archiveName={prettifyFilename(printTarget.name)}
           onClose={() => setPrintTarget(null)}
           onSuccess={() => setPrintTarget(null)}

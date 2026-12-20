@@ -20,6 +20,7 @@ import {
   type UnifiedPresetsResponse,
 } from '../api/client';
 import { useSliceJobTracker } from '../contexts/SliceJobTrackerContext';
+import { extraModelChoices, extraTargetReady, resolveExtraTarget } from '../utils/sliceSeveralPrinters';
 import { useToast } from '../contexts/ToastContext';
 import { useIsWideLayout } from '../hooks/useIsWideLayout';
 import { PlatePickerModal } from './PlatePickerModal';
@@ -364,7 +365,7 @@ const MIX_NOTE = 'mt-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 p
 
 export function SliceModal({ source, onClose, defaultAutoArrange = false }: SliceModalProps) {
   const { t } = useTranslation();
-  const { trackJob } = useSliceJobTracker();
+  const { trackJob, groupWhenDone } = useSliceJobTracker();
   const queryClient = useQueryClient();
 
   const [printerPreset, setPrinterPreset] = useState<PresetRef | null>(null);
@@ -416,6 +417,10 @@ export function SliceModal({ source, onClose, defaultAutoArrange = false }: Slic
   // With slice-all: save each plate as its own file instead of one multi-plate
   // 3MF (#2818).
   const [onePerPlate, setOnePerPlate] = useState(false);
+  // Slice for several printers (#3838): the other printer models ticked, and
+  // whether their results are grouped with the main one as versions.
+  const [extraModels, setExtraModels] = useState<string[]>([]);
+  const [groupExtras, setGroupExtras] = useState(true);
   // Build-plate override (#1337). null = inherit from the process preset
   // (the default). Set to a canonical slicer enum value to patch
   // curr_bed_type into the resolved process JSON before slicing — needed
@@ -1266,16 +1271,87 @@ export function SliceModal({ source, onClose, defaultAutoArrange = false }: Slic
     });
   }, [filamentSlots]);
 
+  // Slice for several printers (#3838). Offered for a library file (a version
+  // group holds library files) with the dialog's own presets, once per other
+  // printer model the user has; each pick is carried to that model's variant.
+  const printersQuery = useQuery({
+    queryKey: ['printers'],
+    queryFn: api.getPrinters,
+    enabled: source.kind === 'libraryFile',
+    staleTime: 60_000,
+    retry: false,
+  });
+  const extraChoices = useMemo(
+    () =>
+      source.kind === 'libraryFile' && !useEmbedded
+        ? extraModelChoices((printersQuery.data ?? []).map((p) => p.model), profileModel)
+        : [],
+    [source.kind, useEmbedded, printersQuery.data, profileModel],
+  );
+  const extraTargets = useMemo(() => {
+    const data = presetsQuery.data;
+    if (!data || !selectedPrinterName || extraChoices.length === 0) return [];
+    const slots = filamentSlots.map((slot, i) => ({
+      type: slotType(slot, i),
+      color: filamentColours[i] ?? slot.color ?? '',
+    }));
+    return extraChoices.map((model) =>
+      resolveExtraTarget({
+        by: data,
+        model,
+        mainPrinterName: selectedPrinterName,
+        mainProcess: processPreset,
+        mainFilaments: filamentPresets,
+        slots,
+        printerModels,
+        compatIndex,
+      }),
+    );
+    // slotType reads presetsQuery.data and filamentPresets, both listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetsQuery.data, selectedPrinterName, extraChoices, filamentSlots, filamentColours, processPreset, filamentPresets, printerModels, compatIndex]);
+  const activeExtras = extraTargets.filter((x) => extraModels.includes(x.model) && extraTargetReady(x));
+  // One file per plate makes several files per printer; a version group holds one per printer.
+  const canGroupExtras = !(sliceAllPlates && onePerPlate);
+
   const enqueueMutation = useMutation({
     mutationFn: async (plate: number | null) => {
       const body = buildSliceBody(plate);
-      if (source.kind === 'libraryFile') {
-        return api.sliceLibraryFile(source.id, body);
+      const send = (b: SliceRequest) =>
+        source.kind === 'libraryFile' ? api.sliceLibraryFile(source.id, b) : api.sliceArchive(source.id, b);
+      const main = await send(body);
+      const jobs = [{ id: main.job_id, name: source.filename }];
+      for (const extra of activeExtras) {
+        // The main printer's own choices stay with it: its nozzle sides and
+        // flows, and object placement on its bed. Rotations carry over; the
+        // backend reads each printer's nozzles itself when no flow is sent.
+        const shared: SliceRequest = { ...body };
+        delete shared.filament_map;
+        delete shared.nozzle_volume_type;
+        delete shared.object_rotations;
+        const object_rotations = body.object_rotations;
+        const rotations = (object_rotations ?? [])
+          .filter((r) => r.x || r.y || r.z)
+          .map(({ instance_index, x, y, z }) => ({ instance_index, x, y, z }));
+        const extraBody: SliceRequest = {
+          ...shared,
+          printer_preset: extra.printer as PresetRef,
+          process_preset: extra.process as PresetRef,
+          filament_preset: extra.filaments[0] as PresetRef,
+          filament_presets: extra.filaments as PresetRef[],
+          ...(rotations.length > 0 ? { object_rotations: rotations } : {}),
+        };
+        const queued = await send(extraBody);
+        jobs.push({ id: queued.job_id, name: `${source.filename} (${extra.model})` });
       }
-      return api.sliceArchive(source.id, body);
+      return jobs;
     },
-    onSuccess: (enqueue) => {
-      trackJob(enqueue.job_id, source.kind, source.filename);
+    onSuccess: (jobs) => {
+      // Registered before tracking starts, so no job can finish unclaimed.
+      if (jobs.length > 1 && groupExtras && canGroupExtras && source.kind === 'libraryFile') {
+        groupWhenDone(jobs.map((j) => j.id), source.filename);
+      }
+      for (const job of jobs) trackJob(job.id, source.kind, job.name);
       onClose();
     },
     onError: (err: unknown) => {
@@ -1775,6 +1851,80 @@ export function SliceModal({ source, onClose, defaultAutoArrange = false }: Slic
                     </span>
                   </span>
                 </label>
+              )}
+              {extraTargets.length > 0 && (
+                <div className="block" data-testid="slice-several-printers">
+                  <div className="text-xs text-bambu-gray mb-1">
+                    {t('slice.several.label', 'Also slice for')}
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {extraTargets.map((extra) => {
+                      const ready = extraTargetReady(extra);
+                      const substituted = [
+                        ...(extra.processFallback && extra.processName ? [extra.processName] : []),
+                        ...extra.filamentFallbacks.flatMap((i) => (extra.filamentNames[i] ? [extra.filamentNames[i] as string] : [])),
+                      ];
+                      const missingSlot = extra.filaments.findIndex((f) => f == null);
+                      return (
+                        <label
+                          key={extra.model}
+                          className={`flex items-start gap-2 text-sm text-bambu-gray select-none ${ready ? 'cursor-pointer' : 'opacity-60'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={ready && extraModels.includes(extra.model)}
+                            disabled={!ready || isEnqueuing}
+                            onChange={(e) =>
+                              setExtraModels((cur) =>
+                                e.target.checked ? [...cur, extra.model] : cur.filter((m) => m !== extra.model),
+                              )
+                            }
+                            className="mt-0.5 cursor-pointer"
+                          />
+                          <span>
+                            <span className="text-white">{extra.model}</span>
+                            <span className="block text-xs text-bambu-gray/70">
+                              {!extra.printer
+                                ? t('slice.several.noPrinter', 'No {{model}} printer profile for this nozzle size', { model: extra.model })
+                                : !ready
+                                  ? t('slice.several.noFilament', 'No {{model}} profile found for filament {{index}}', {
+                                      model: extra.model,
+                                      index: missingSlot + 1,
+                                    })
+                                  : `${extra.printerName} · ${extra.processName}`}
+                            </span>
+                            {ready && substituted.length > 0 && (
+                              <span className="block text-xs text-amber-400">
+                                {t('slice.several.substituted', 'Not the same profile, picked instead: {{names}}', {
+                                  names: substituted.join(', '),
+                                })}
+                              </span>
+                            )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {activeExtras.length > 0 && (
+                      <label className="flex items-start gap-2 text-sm text-bambu-gray cursor-pointer select-none mt-1">
+                        <input
+                          type="checkbox"
+                          checked={groupExtras && canGroupExtras}
+                          disabled={!canGroupExtras || isEnqueuing}
+                          onChange={(e) => setGroupExtras(e.target.checked)}
+                          className="mt-0.5 cursor-pointer"
+                        />
+                        <span>
+                          {t('slice.several.group', 'Group the results as versions')}
+                          <span className="block text-xs text-bambu-gray/70">
+                            {canGroupExtras
+                              ? t('slice.several.groupHint', 'One job in the queue; whichever printer frees up first prints it.')
+                              : t('slice.several.groupOnePerPlate', 'Not with one file per plate: a version group holds one file per printer.')}
+                          </span>
+                        </span>
+                      </label>
+                    )}
+                  </div>
+                </div>
               )}
               {showNozzleFlow && (
                 <div className="block" data-testid="slice-nozzle-flow">
@@ -2320,6 +2470,8 @@ export function SliceModal({ source, onClose, defaultAutoArrange = false }: Slic
                 <Loader2 className="w-4 h-4 animate-spin" />
                 {t('slice.enqueuing')}
               </>
+            ) : activeExtras.length > 0 ? (
+              t('slice.several.action', 'Slice for {{count}} printers', { count: activeExtras.length + 1 })
             ) : sliceAllPlates ? (
               t(onePerPlate ? 'slice.actionAllSeparate' : 'slice.actionAll', { count: totalPlateCount })
             ) : (
