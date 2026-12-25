@@ -405,7 +405,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
         >
           {/* Card container */}
           <div className="
-            w-52 bg-bambu-dark-secondary border border-bambu-dark-tertiary
+            w-max min-w-52 max-w-[min(20rem,calc(100vw-24px))] bg-bambu-dark-secondary border border-bambu-dark-tertiary
             rounded-lg shadow-xl overflow-hidden
             backdrop-blur-sm
           ">
@@ -450,11 +450,11 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
             {/* Details section */}
             <div className="p-3 space-y-2.5">
               {/* Profile name */}
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[10px] uppercase tracking-wider text-bambu-gray font-medium shrink-0">
                   {t('ams.profile')}
                 </span>
-                <span className="text-xs text-white font-semibold truncate max-w-[120px]">
+                <span className="text-xs text-white font-semibold text-right break-words min-w-0">
                   {data.profile}
                 </span>
               </div>

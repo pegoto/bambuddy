@@ -211,4 +211,21 @@ describe('FilamentSlotCircle', () => {
     render(<FilamentSlotCircle isEmpty={true} slotNumber={1} />);
     expect(screen.getByText('1').getAttribute('fill')).toBe('#fff');
   });
+
+  it('draws a loaded slot as a bar in its color, with the slot number, when asked', () => {
+    render(<FilamentSlotCircle bar trayColor="0A2989FF" trayType="PLA" isEmpty={false} slotNumber={3} />);
+    const el = screen.getByTestId('filament-slot-bar');
+    expect(el).toHaveStyle({ backgroundColor: '#0A2989', color: '#fff' });
+    expect(el).toHaveTextContent('3');
+  });
+
+  it.each([
+    ['empty', { isEmpty: true }],
+    ['pending', { isEmpty: true, pendingColor: 'FF0000' }],
+    ['clear', { isEmpty: false, trayColor: '00000000', trayType: 'PETG' }],
+  ])('keeps the circle for a slot that is %s', (_name, props) => {
+    render(<FilamentSlotCircle bar slotNumber={1} {...props} />);
+    expect(screen.queryByTestId('filament-slot-bar')).toBeNull();
+    expect(screen.getByTestId('filament-slot-circle')).toBeInTheDocument();
+  });
 });

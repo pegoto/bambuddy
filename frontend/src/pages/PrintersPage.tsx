@@ -243,6 +243,7 @@ import { FilamentSlotCircle } from '../components/FilamentSlotCircle';
 import { Collapsible } from '../components/Collapsible';
 import { ConnectionDiagnosticModal, DiagnosticChecklist } from '../components/ConnectionDiagnostic';
 import { getColorName, parseFilamentColor, isLightColor } from '../utils/colors';
+import { stripProfileQualifier } from '../utils/assignMismatch';
 import { NumberInput } from '../components/NumberInput';
 import { getCurrencySymbol } from '../utils/currency';
 import { useUiSettings } from '../hooks/useUiSettings';
@@ -434,6 +435,33 @@ function nozzleFlowName(type: string, t: (key: string) => string): string {
   return flow ? t(FLOW_NAME_KEYS[flow]) : '';
 }
 
+// How far a hover card centred on its trigger has to move sideways to stay on
+// screen (8px margin). The left edge wins when the card is wider than the screen.
+function hoverCardShiftX(triggerRect: DOMRect, cardWidth: number): number {
+  const left = triggerRect.left + triggerRect.width / 2 - cardWidth / 2;
+  return Math.max(8, Math.min(left, window.innerWidth - cardWidth - 8)) - left;
+}
+
+// Color of the filament in a nozzle, as a bar with the color's name on it, like
+// the one on the AMS slot hover card.
+function NozzleFilamentColorBar({ slot, css, rounded = false }: {
+  slot: import('../api/client').NozzleRackSlot;
+  css: string;
+  rounded?: boolean;
+}) {
+  return (
+    <div
+      data-testid="nozzle-filament-color"
+      className={`px-2 py-2 text-center text-[length:var(--pc-t11,11px)] font-semibold ${
+        rounded ? 'rounded border' : 'border-b'
+      } border-bambu-dark-tertiary ${isLightColor(slot.filament_color) ? 'text-black/80' : 'text-white/90'}`}
+      style={{ backgroundColor: css }}
+    >
+      {getColorName(slot.filament_color, null, slot.filament_id)}
+    </div>
+  );
+}
+
 // Per-slot hover card for nozzle rack
 // activeStatus: when true, show "Active" instead of "Mounted"/"Docked" (for hotend nozzles)
 function NozzleSlotHoverCard({ slot, index, activeStatus, filamentName, children }: {
@@ -446,6 +474,7 @@ function NozzleSlotHoverCard({ slot, index, activeStatus, filamentName, children
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState<'top' | 'bottom'>('top');
+  const [shiftX, setShiftX] = useState(0);
   const triggerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -469,6 +498,7 @@ function NozzleSlotHoverCard({ slot, index, activeStatus, filamentName, children
       } else {
         setPosition('top');
       }
+      setShiftX(hoverCardShiftX(triggerRect, cardRef.current.offsetWidth));
     }
   }, [isVisible]);
 
@@ -509,40 +539,42 @@ function NozzleSlotHoverCard({ slot, index, activeStatus, filamentName, children
             ${position === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'}
             animate-in fade-in-0 zoom-in-95 duration-150
           `}
-          style={{ maxWidth: 'calc(100vw - 24px)' }}
+          style={{ marginLeft: shiftX }}
         >
-          <div className="w-44 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl overflow-hidden backdrop-blur-sm">
+          <div className="w-max min-w-44 max-w-[min(20rem,calc(100vw-24px))] bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl overflow-hidden backdrop-blur-sm">
             {isEmpty ? (
               <div className="px-3 py-2 text-xs text-bambu-gray text-center whitespace-nowrap">
                 {t('printers.nozzleSlotEmpty', { slot: index + 1 })}
               </div>
             ) : (
+              <>
+              {filamentCss && <NozzleFilamentColorBar slot={slot} css={filamentCss} />}
               <div className="p-2.5 space-y-1.5">
                 {/* Diameter */}
-                <div className="flex items-center justify-between">
-                  <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleDiameter')}</span>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleDiameter')}</span>
                   <span className="text-xs text-white font-semibold">{slot.nozzle_diameter} mm</span>
                 </div>
 
                 {/* Type */}
                 {typeFull && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleType')}</span>
-                    <span className="text-xs text-white font-semibold truncate max-w-[100px]">{typeFull}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleType')}</span>
+                    <span className="text-xs text-white font-semibold text-right">{typeFull}</span>
                   </div>
                 )}
 
                 {/* Flow (hide if empty) */}
                 {flowFull && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleFlow')}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleFlow')}</span>
                     <span className="text-xs text-white font-semibold">{flowFull}</span>
                   </div>
                 )}
 
                 {/* Status badge */}
-                <div className="flex items-center justify-between">
-                  <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleStatus')}</span>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleStatus')}</span>
                   <span className={`text-[length:var(--pc-t10,10px)] font-bold px-1.5 py-0.5 rounded ${
                     activeStatus || isMounted
                       ? 'bg-green-900/50 text-green-400'
@@ -554,49 +586,47 @@ function NozzleSlotHoverCard({ slot, index, activeStatus, filamentName, children
 
                 {/* Wear (hide if null) */}
                 {slot.wear != null && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleWear')}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleWear')}</span>
                     <span className="text-xs text-white font-semibold">{slot.wear}%</span>
                   </div>
                 )}
 
                 {/* Print time (H2C firmware only, hide if not reported) */}
                 {slot.print_time_s != null && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzlePrintTime')}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzlePrintTime')}</span>
                     <span className="text-xs text-white font-semibold">{formatDuration(slot.print_time_s)}</span>
                   </div>
                 )}
 
                 {/* Max Temp (hide if 0) */}
                 {slot.max_temp > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleMaxTemp')}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleMaxTemp')}</span>
                     <span className="text-xs text-white font-semibold">{slot.max_temp}°C</span>
                   </div>
                 )}
 
                 {/* Serial (hide if empty) */}
                 {slot.serial_number && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleSerial')}</span>
-                    <span className="text-[length:var(--pc-t10,10px)] text-white font-mono truncate max-w-[80px]">{slot.serial_number}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleSerial')}</span>
+                    <span className="text-[length:var(--pc-t10,10px)] text-white font-mono text-right break-all">{slot.serial_number}</span>
                   </div>
                 )}
 
-                {/* Filament: material type + color swatch (hide if no color) */}
+                {/* Filament: material name; its color is the bar on top */}
                 {(filamentCss || slot.filament_type) && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray font-medium">{t('printers.nozzleFilament')}</span>
-                    <div className="flex items-center gap-1">
-                      {filamentCss && (
-                        <div className="w-[var(--pc-i3,0.75rem)] h-[var(--pc-i3,0.75rem)] rounded-sm border border-white/20" style={{ backgroundColor: filamentCss }} />
-                      )}
-                      <span className="text-[length:var(--pc-t10,10px)] text-white font-semibold truncate max-w-[100px]">{filamentName || slot.filament_type || slot.filament_id || ''}</span>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[length:var(--pc-t10,10px)] uppercase tracking-wider text-bambu-gray shrink-0 font-medium">{t('printers.nozzleFilament')}</span>
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className="text-[length:var(--pc-t10,10px)] text-white font-semibold text-right break-words min-w-0">{(filamentName && stripProfileQualifier(filamentName)) || slot.filament_type || slot.filament_id || ''}</span>
                     </div>
                   </div>
                 )}
               </div>
+              </>
             )}
           </div>
 
@@ -610,6 +640,7 @@ function NozzleSlotHoverCard({ slot, index, activeStatus, filamentName, children
                 ? 'top-full border-t-[6px] border-t-bambu-dark-tertiary'
                 : 'bottom-full border-b-[6px] border-b-bambu-dark-tertiary'}
             `}
+            style={{ marginLeft: -shiftX }}
           />
         </div>
       )}
@@ -628,6 +659,7 @@ function DualNozzleHoverCard({ leftSlot, rightSlot, activeNozzle, filamentInfo, 
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
   const [position, setPosition] = useState<'top' | 'bottom'>('top');
+  const [shiftX, setShiftX] = useState(0);
   const triggerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -644,6 +676,7 @@ function DualNozzleHoverCard({ leftSlot, rightSlot, activeNozzle, filamentInfo, 
       } else {
         setPosition('top');
       }
+      setShiftX(hoverCardShiftX(triggerRect, cardRef.current.offsetWidth));
     }
   }, [isVisible]);
 
@@ -670,30 +703,31 @@ function DualNozzleHoverCard({ leftSlot, rightSlot, activeNozzle, filamentInfo, 
     const filamentCss = parseFilamentColor(slot.filament_color);
     const filamentName = slot.filament_id ? filamentInfo?.[slot.filament_id]?.name : undefined;
     return (
-      <div className="flex-1 space-y-1.5">
+      <div className="flex-auto min-w-0 space-y-1.5">
         <div className={`text-[length:var(--pc-t10,10px)] font-bold pb-1 border-b border-bambu-dark-tertiary/50 ${isActive ? 'text-amber-700 dark:text-amber-400' : 'text-bambu-gray'}`}>
           {side === 'L' ? t('common.left') : t('common.right')}
         </div>
+        {filamentCss && <NozzleFilamentColorBar slot={slot} css={filamentCss} rounded />}
         {slot.nozzle_diameter && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleDiameter')}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleDiameter')}</span>
             <span className="text-xs text-white font-semibold">{slot.nozzle_diameter} mm</span>
           </div>
         )}
         {typeFull && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleType')}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleType')}</span>
             <span className="text-[length:var(--pc-t10,10px)] text-white font-semibold">{typeFull}</span>
           </div>
         )}
         {flowFull && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleFlow')}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleFlow')}</span>
             <span className="text-[length:var(--pc-t10,10px)] text-white font-semibold">{flowFull}</span>
           </div>
         )}
-        <div className="flex items-center justify-between">
-          <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleStatus')}</span>
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleStatus')}</span>
           <span className={`text-[length:var(--pc-t10,10px)] font-bold px-1.5 py-0.5 rounded ${
             isActive
               ? 'bg-green-900/50 text-green-400'
@@ -703,39 +737,36 @@ function DualNozzleHoverCard({ leftSlot, rightSlot, activeNozzle, filamentInfo, 
           </span>
         </div>
         {slot.wear != null && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleWear')}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleWear')}</span>
             <span className="text-xs text-white font-semibold">{slot.wear}%</span>
           </div>
         )}
         {slot.print_time_s != null && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzlePrintTime')}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzlePrintTime')}</span>
             <span className="text-xs text-white font-semibold">{formatDuration(slot.print_time_s)}</span>
           </div>
         )}
         {/* Serial and max temp only available on the right (removable) nozzle */}
         {side === 'R' && slot.max_temp > 0 && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleMaxTemp')}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleMaxTemp')}</span>
             <span className="text-xs text-white font-semibold">{slot.max_temp}°C</span>
           </div>
         )}
         {side === 'R' && slot.serial_number && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleSerial')}</span>
-            <span className="text-[length:var(--pc-t10,10px)] text-white font-mono">{slot.serial_number}</span>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleSerial')}</span>
+            <span className="text-[length:var(--pc-t10,10px)] text-white font-mono text-right break-all">{slot.serial_number}</span>
           </div>
         )}
         {(filamentCss || slot.filament_type || slot.filament_id) && (
-          <div className="flex items-center justify-between">
-            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray">{t('printers.nozzleFilament')}</span>
-            <div className="flex items-center gap-1">
-              {filamentCss && (
-                <div className="w-[var(--pc-i3,0.75rem)] h-[var(--pc-i3,0.75rem)] rounded-sm border border-white/20" style={{ backgroundColor: filamentCss }} />
-              )}
-              <span className="text-[length:var(--pc-t10,10px)] text-white font-semibold truncate max-w-[100px]">
-                {filamentName || slot.filament_type || slot.filament_id || ''}
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[length:var(--pc-t10,10px)] text-bambu-gray shrink-0">{t('printers.nozzleFilament')}</span>
+            <div className="flex items-center gap-1 min-w-0">
+              <span className="text-[length:var(--pc-t10,10px)] text-white font-semibold text-right break-words min-w-0">
+                {(filamentName && stripProfileQualifier(filamentName)) || slot.filament_type || slot.filament_id || ''}
               </span>
             </div>
           </div>
@@ -761,9 +792,9 @@ function DualNozzleHoverCard({ leftSlot, rightSlot, activeNozzle, filamentInfo, 
             ${position === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'}
             animate-in fade-in-0 zoom-in-95 duration-150
           `}
-          style={{ maxWidth: 'calc(100vw - 24px)' }}
+          style={{ marginLeft: shiftX }}
         >
-          <div className="w-96 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl overflow-hidden backdrop-blur-sm">
+          <div className="w-max min-w-[min(24rem,calc(100vw-24px))] max-w-[min(36rem,calc(100vw-24px))] bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl overflow-hidden backdrop-blur-sm">
             <div className="p-2.5 flex gap-3">
               {leftSlot && renderColumn(leftSlot, 'L')}
               {leftSlot && rightSlot && <div className="w-px bg-bambu-dark-tertiary/50" />}
@@ -781,6 +812,7 @@ function DualNozzleHoverCard({ leftSlot, rightSlot, activeNozzle, filamentInfo, 
                 ? 'top-full border-t-[6px] border-t-bambu-dark-tertiary'
                 : 'bottom-full border-b-[6px] border-b-bambu-dark-tertiary'}
             `}
+            style={{ marginLeft: -shiftX }}
           />
         </div>
       )}
@@ -6554,6 +6586,7 @@ function PrinterCard({
                                       the separate Ext-L/Ext-R caption that made the row taller than
                                       regular AMS slots), 1-based slot number on single-nozzle. */}
                                   <FilamentSlotCircle
+                                    bar
                                     trayColor={extTray.tray_color}
                                     trayType={extTray.tray_type}
                                     isEmpty={isEmpty}
@@ -7117,6 +7150,7 @@ function PrinterCard({
                                     )}
                                     {/* Filament color circle with 1-based slot number centered inside */}
                                     <FilamentSlotCircle
+                                      bar
                                       trayColor={tray?.tray_color}
                                       trayType={tray?.tray_type}
                                       isEmpty={isEmpty}
@@ -7424,6 +7458,7 @@ function PrinterCard({
                             )}
                             {/* Filament color circle with 1-based slot number centered inside */}
                             <FilamentSlotCircle
+                              bar
                               trayColor={tray?.tray_color}
                               trayType={tray?.tray_type}
                               isEmpty={isEmpty}

@@ -31,6 +31,10 @@ import { useEffect, useState } from 'react';
  *                Ext-L/Ext-R caption underneath made the row taller).
  *   size       - "sm" (default, the printer card's slot tiles) or "md" (a
  *                list row next to body text, e.g. the drying popover).
+ *   bar        - Printer card tiles: draw a loaded slot's color as a bar across
+ *                the top of the tile (which has p-1 and rounded-lg), growing with
+ *                the card size. Empty, pending and see-through slots have no
+ *                solid color to show and keep the circle.
  *   className  - Layout classes for the wrapper; defaults to the card tile's
  *                centred placement.
  */
@@ -43,6 +47,7 @@ interface FilamentSlotCircleProps {
   pendingColor?: string | null;
   slotNumber: number | string;
   size?: 'sm' | 'md';
+  bar?: boolean;
   className?: string;
 }
 
@@ -150,6 +155,7 @@ export function FilamentSlotCircle({
   pendingColor,
   slotNumber,
   size = 'sm',
+  bar = false,
   className = 'mx-auto mb-0.5',
 }: FilamentSlotCircleProps) {
   useFontsReady();
@@ -179,6 +185,19 @@ export function FilamentSlotCircle({
         : 'rgba(255,255,255,0.1)';
   const numberColor = shown ? numberColorOn(shown) : '#fff';
   const background = fill ? `#${fill.slice(0, 6)}` : trayType ? '#333' : 'transparent';
+
+  if (bar && shown && !isEmpty) {
+    return (
+      <div
+        className="-mx-1 -mt-1 mb-0.5 h-[var(--pc-i4,1rem)] rounded-t-lg flex items-center justify-center text-[length:var(--pc-t10,10px)] font-bold leading-none select-none"
+        // The inset line keeps white on a light card and black on a dark one visible.
+        style={{ backgroundColor: `#${shown}`, color: numberColor, boxShadow: 'inset 0 0 0 1px rgba(128,128,128,0.4)' }}
+        data-testid="filament-slot-bar"
+      >
+        {slotNumber}
+      </div>
+    );
+  }
 
   // The ring is drawn inside the box so every state has the same outer size:
   // 1 CSS px around a filament colour, 2 px dashed around an empty slot. The
