@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 import zlib
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from typing import Annotated, Literal
 
 import anyio.lowlevel
@@ -39,7 +39,7 @@ from backend.app.core.permissions import Permission
 from backend.app.models.api_key import APIKey
 from backend.app.models.printer import Printer
 from backend.app.models.user import User
-from backend.app.services import camera_switch
+from backend.app.services import camera_h264, camera_switch
 from backend.app.services.camera import (
     capture_camera_frame,
     close_tls_proxy,
@@ -786,7 +786,11 @@ async def _read_ffmpeg_stderr(process: asyncio.subprocess.Process) -> str | None
 
 
 async def _read_rtsp_chunk(
-    stdout: asyncio.StreamReader, printer_id: int | None, session_started: float, timeout: float
+    stdout: asyncio.StreamReader,
+    printer_id: int | None,
+    session_started: float,
+    timeout: float,
+    outgrown: Callable[[], bool] = lambda: False,
 ) -> bytes | None:
     """ffmpeg's next output, or None once a live-view switch ends the session.
 
@@ -804,6 +808,8 @@ async def _read_rtsp_chunk(
             )
         except TimeoutError:
             if printer_id is not None and camera_switch.is_stale(printer_id, session_started):
+                return None
+            if outgrown():
                 return None
             if time.monotonic() >= deadline:
                 raise
@@ -910,6 +916,7 @@ async def generate_rtsp_mjpeg_stream(
     jpeg_end = b"\xff\xd9"
     reconnect_count = 0
     process = None
+    session: camera_h264.Session | None = None
     stderr_tail: _FfmpegStderrTail | None = None
     got_any_frames = False
     # Across sessions (#3218): the frame a session froze on, and whether the
@@ -949,14 +956,18 @@ async def generate_rtsp_mjpeg_stream(
             if disconnect_event and disconnect_event.is_set():
                 break
 
-            # Spawn ffmpeg
+            # Spawn ffmpeg, with an H.264 output while someone watches that (#2706)
             session_started = time.monotonic()
+            session = camera_h264.Session(printer_id)
+            session_cmd, session_kwargs = session.command(cmd)
             process = await asyncio.create_subprocess_exec(
-                *cmd,
+                *session_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 **spawn_kwargs,
+                **session_kwargs,
             )
+            session.start()
 
             if stream_id:
                 _active_streams[stream_id] = process
@@ -971,6 +982,7 @@ async def generate_rtsp_mjpeg_stream(
                 stderr_text = _summarize_ffmpeg_stderr(stderr.decode(errors="replace"))
                 logger.error("ffmpeg failed immediately (attempt %d): %s", reconnect_count + 1, stderr_text)
                 _spawned_ffmpeg_pids.pop(process.pid, None)
+                await session.aclose()
                 if not got_any_frames and reconnect_count == 0:
                     # First attempt failed immediately — camera is likely unreachable
                     yield (
@@ -1016,7 +1028,7 @@ async def generate_rtsp_mjpeg_stream(
                     # Short until the first frame: a session that hangs at
                     # its start is restarted instead of leaving the view blank (#4063).
                     read_timeout = _RTSP_READ_TIMEOUT if session_got_frames else profile.rtsp_first_frame_timeout
-                    chunk = await _read_rtsp_chunk(stdout, printer_id, session_started, read_timeout)
+                    chunk = await _read_rtsp_chunk(stdout, printer_id, session_started, read_timeout, session.outgrown)
                     if chunk is None:
                         switched = True
                         break
@@ -1040,6 +1052,11 @@ async def generate_rtsp_mjpeg_stream(
                         # frozen-output watchdog (~20 s). Checked per frame, as
                         # the switch can land while a frame is being yielded.
                         if printer_id is not None and camera_switch.is_stale(printer_id, session_started):
+                            switched = True
+                            break
+                        # A viewer came who needs another output (#2706). Only
+                        # after a first frame, so starting up is never cut short.
+                        if session_got_frames and session.outgrown():
                             switched = True
                             break
 
@@ -1181,6 +1198,7 @@ async def generate_rtsp_mjpeg_stream(
                 await stderr_tail.aclose()
                 stderr_tail = None
             process = None
+            await session.aclose()
 
             if client_gone or refused:
                 break
@@ -1191,7 +1209,7 @@ async def generate_rtsp_mjpeg_stream(
                 break
 
             if switched:
-                logger.info("Live view switched camera for %s (stream_id=%s), restarting ffmpeg", ip_address, stream_id)
+                logger.info("Restarting ffmpeg for another camera or output: %s (stream_id=%s)", ip_address, stream_id)
                 # Not a failure: no backoff, no budget, no still-scene memory.
                 reconnect_count = 0
                 frozen_crc = None
@@ -1246,6 +1264,8 @@ async def generate_rtsp_mjpeg_stream(
         # Same order as in the loop: terminate first, then release stderr.
         if stderr_tail is not None:
             await stderr_tail.aclose()
+        if session is not None:
+            await session.aclose()
 
         # Shut down the TLS proxy
         await close_tls_proxy(proxy_server)
@@ -1435,6 +1455,103 @@ async def _external_upstream(
         logger.info("External camera stream ended for printer %s", printer_id)
 
 
+async def _built_in_viewer(
+    printer: Printer, request: Request, fps: int, viewer: str | None
+) -> AsyncGenerator[bytes, None]:
+    """One viewer's seat at the shared MJPEG stream of the printer's own camera."""
+    printer_id = printer.id
+    # Validate FPS - A1/P1 models max out at ~5 FPS
+    if is_chamber_image_model(printer.model):
+        fps = min(max(fps, 1), 5)
+    else:
+        fps = min(max(fps, 1), 30)
+
+    # Choose the appropriate stream generator based on model
+    if is_chamber_image_model(printer.model):
+        stream_generator = generate_chamber_mjpeg_stream
+        logger.info("Using chamber image protocol for %s", printer.model)
+    else:
+        stream_generator = generate_rtsp_mjpeg_stream
+        logger.info("Using RTSP protocol for %s", printer.model)
+
+    # Track stream start time. Set only if absent so the value reflects when
+    # the SHARED upstream first started streaming, not when each new viewer
+    # attached — otherwise /camera/status would report stream_uptime jumping
+    # backward whenever a second viewer joins. The upstream generator's
+    # finally clears this entry when the upstream actually ends.
+    _stream_start_times.setdefault(printer_id, time.time())
+
+    # Fan-out broadcaster (#1089): one upstream connection per printer, shared
+    # across all viewers. Most Bambu printers only allow a single concurrent
+    # camera connection, so opening the same printer in two tabs would
+    # otherwise kick the first viewer off. The broadcaster owns the single
+    # upstream and the per-viewer disconnect handling.
+    #
+    # Note: the upstream's fps is fixed by the first viewer who creates the
+    # broadcaster. Concurrent viewers share that rate; new viewers after
+    # teardown create a fresh broadcaster at their requested fps.
+    fanout_key = f"printer-{printer_id}"
+    upstream_stream_id = _new_fanout_stream_id(printer_id)
+
+    def _factory(disconnect_event: asyncio.Event):
+        # Re-bind locals into the closure so the async generator below sees
+        # them — disconnect_event is owned by the broadcaster and signalled
+        # when the last subscriber leaves (after the grace window).
+        return stream_generator(
+            ip_address=printer.ip_address,
+            access_code=printer.access_code,
+            model=printer.model,
+            fps=fps,
+            stream_id=upstream_stream_id,
+            disconnect_event=disconnect_event,
+            printer_id=printer_id,
+        )
+
+    # Subscribe with a one-shot retry to close a tiny race: the grace-window
+    # teardown can flip the broadcaster to `stopped=True` between the registry
+    # lookup and our subscribe call. The retry forces the registry to mint a
+    # fresh broadcaster (since the now-stopped one is replaced), and the second
+    # subscribe is guaranteed to land on it before any teardown can fire.
+    broadcaster: MjpegBroadcaster = await get_or_create_broadcaster(fanout_key, _factory, printer_id=printer_id)
+    try:
+        queue = await broadcaster.subscribe()
+    except RuntimeError:
+        broadcaster = await get_or_create_broadcaster(fanout_key, _factory, printer_id=printer_id)
+        queue = await broadcaster.subscribe()
+    logger.info(
+        "Camera viewer attached to %s (subscribers=%d)",
+        fanout_key,
+        broadcaster.subscriber_count,
+    )
+
+    async def _is_disconnected() -> bool:
+        try:
+            return await request.is_disconnected()
+        except Exception:
+            # Older starlette/uvicorn can raise during teardown — treat that
+            # as "client gone" so the subscriber cleanly unsubscribes.
+            return True
+
+    def _log_detach(remaining: int) -> None:
+        logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
+
+    async def _viewer():
+        # Chamber light while this viewer watches (#1655). Held per viewer, so
+        # it goes off once the last one leaves.
+        async with camera_light(printer, wait=False):
+            with _viewer_stream(printer_id, viewer) as stop_event:
+                async for chunk in iter_subscriber(
+                    broadcaster,
+                    queue,
+                    is_disconnected=_is_disconnected,
+                    on_unsubscribe=_log_detach,
+                    stop_event=stop_event,
+                ):
+                    yield chunk
+
+    return _viewer()
+
+
 @router.get("/{printer_id}/camera/stream")
 async def camera_stream(
     printer_id: int,
@@ -1580,93 +1697,11 @@ async def camera_stream(
             },
         )
 
-    # Validate FPS - A1/P1 models max out at ~5 FPS
-    if is_chamber_image_model(printer.model):
-        fps = min(max(fps, 1), 5)
-    else:
-        fps = min(max(fps, 1), 30)
-
-    # Choose the appropriate stream generator based on model
-    if is_chamber_image_model(printer.model):
-        stream_generator = generate_chamber_mjpeg_stream
-        logger.info("Using chamber image protocol for %s", printer.model)
-    else:
-        stream_generator = generate_rtsp_mjpeg_stream
-        logger.info("Using RTSP protocol for %s", printer.model)
-
-    # Track stream start time. Set only if absent so the value reflects when
-    # the SHARED upstream first started streaming, not when each new viewer
-    # attached — otherwise /camera/status would report stream_uptime jumping
-    # backward whenever a second viewer joins. The upstream generator's
-    # finally clears this entry when the upstream actually ends.
-    _stream_start_times.setdefault(printer_id, time.time())
-
-    # Fan-out broadcaster (#1089): one upstream connection per printer, shared
-    # across all viewers. Most Bambu printers only allow a single concurrent
-    # camera connection, so opening the same printer in two tabs would
-    # otherwise kick the first viewer off. The broadcaster owns the single
-    # upstream and the per-viewer disconnect handling.
-    #
-    # Note: the upstream's fps is fixed by the first viewer who creates the
-    # broadcaster. Concurrent viewers share that rate; new viewers after
-    # teardown create a fresh broadcaster at their requested fps.
-    fanout_key = f"printer-{printer_id}"
-    upstream_stream_id = _new_fanout_stream_id(printer_id)
-
-    def _factory(disconnect_event: asyncio.Event):
-        # Re-bind locals into the closure so the async generator below sees
-        # them — disconnect_event is owned by the broadcaster and signalled
-        # when the last subscriber leaves (after the grace window).
-        return stream_generator(
-            ip_address=printer.ip_address,
-            access_code=printer.access_code,
-            model=printer.model,
-            fps=fps,
-            stream_id=upstream_stream_id,
-            disconnect_event=disconnect_event,
-            printer_id=printer_id,
-        )
-
-    # Subscribe with a one-shot retry to close a tiny race: the grace-window
-    # teardown can flip the broadcaster to `stopped=True` between the registry
-    # lookup and our subscribe call. The retry forces the registry to mint a
-    # fresh broadcaster (since the now-stopped one is replaced), and the second
-    # subscribe is guaranteed to land on it before any teardown can fire.
-    broadcaster: MjpegBroadcaster = await get_or_create_broadcaster(fanout_key, _factory, printer_id=printer_id)
-    try:
-        queue = await broadcaster.subscribe()
-    except RuntimeError:
-        broadcaster = await get_or_create_broadcaster(fanout_key, _factory, printer_id=printer_id)
-        queue = await broadcaster.subscribe()
-    logger.info(
-        "Camera viewer attached to %s (subscribers=%d)",
-        fanout_key,
-        broadcaster.subscriber_count,
-    )
-
-    async def _is_disconnected() -> bool:
-        try:
-            return await request.is_disconnected()
-        except Exception:
-            # Older starlette/uvicorn can raise during teardown — treat that
-            # as "client gone" so the subscriber cleanly unsubscribes.
-            return True
-
-    def _log_detach(remaining: int) -> None:
-        logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
-
     async def _generate():
-        # Chamber light while this viewer watches (#1655). Held per viewer, so
-        # it goes off once the last one leaves.
-        async with camera_light(printer, wait=False):
-            with _viewer_stream(printer_id, viewer) as stop_event:
-                async for chunk in iter_subscriber(
-                    broadcaster,
-                    queue,
-                    is_disconnected=_is_disconnected,
-                    on_unsubscribe=_log_detach,
-                    stop_event=stop_event,
-                ):
+        # Counted, so the shared ffmpeg sends the full frame rate (#2706).
+        with camera_h264.mjpeg_viewer(printer_id):
+            async with contextlib.aclosing(await _built_in_viewer(printer, request, fps, viewer)) as chunks:
+                async for chunk in chunks:
                     yield chunk
 
     return StreamingResponse(
@@ -1677,6 +1712,42 @@ async def camera_stream(
             "Pragma": "no-cache",
             "Expires": "0",
         },
+    )
+
+
+@router.get("/{printer_id}/camera/h264")
+async def camera_h264_stream(
+    printer_id: int,
+    request: Request,
+    opener: StreamOpener = RequireCameraStreamTokenOrOwnPrintIfAuthEnabled,
+    viewer: ViewerId = None,
+):
+    """The printer camera's own H.264 as fragmented MP4, not re-encoded (#2706).
+
+    One endless response: an init segment, then fragments, and a new init
+    segment whenever the camera session restarts. 404 for a camera that does
+    not send H.264 (A1/P1, an external one): use ``/camera/stream`` there.
+    """
+    async with database.async_session() as db:
+        printer = await get_printer_or_404(printer_id, db)
+    if (
+        not camera_h264.SUPPORTED
+        or is_chamber_image_model(printer.model)
+        or (printer.external_camera_enabled and printer.external_camera_url)
+    ):
+        raise HTTPException(404, "This camera has no H.264 stream")
+
+    async def _generate():
+        async with contextlib.aclosing(
+            camera_h264.watch(printer_id, lambda: _built_in_viewer(printer, request, 10, viewer))
+        ) as segments:
+            async for segment in segments:
+                yield segment
+
+    return StreamingResponse(
+        _while_allowed(_generate(), opener, printer_id),
+        media_type="video/mp4",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
