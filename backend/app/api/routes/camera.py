@@ -1429,6 +1429,7 @@ async def _external_upstream(
                 on_process=_register_external_process,
                 on_frame=_publish_external_frame,
                 stop_event=disconnect_event,
+                **({"h264_printer_id": printer_id} if camera_type == "rtsp" else {}),
             )
         ) as frames:
             async for frame in frames:
@@ -1454,6 +1455,99 @@ async def _external_upstream(
         # Clean up frame buffer and timestamps, as the printer's own camera does.
         _release_printer_frame_state(printer_id)
         logger.info("External camera stream ended for printer %s", printer_id)
+
+
+async def _external_viewer(
+    printer: Printer, request: Request, fps: int, viewer: str | None
+) -> AsyncGenerator[bytes, None]:
+    """One viewer's seat at the shared stream of a printer's external camera."""
+    printer_id = printer.id
+    from backend.app.services.external_camera import generate_mjpeg_stream
+
+    # Limit external camera FPS to reduce browser load
+    fps = min(max(fps, 1), 15)
+    logger.info("Using external camera (%s) for printer %s at %s fps", printer.external_camera_type, printer_id, fps)
+
+    camera_url = printer.external_camera_url
+    # None and "" take the same branch in generate_mjpeg_stream.
+    camera_type = printer.external_camera_type or ""
+
+    # Fan-out (RC-C6), as for the printer's own camera (#1089): one upstream
+    # per camera, shared by every viewer. A USB camera allows one V4L2
+    # handle, so a second viewer with its own upstream failed with "device
+    # busy"; an MJPEG or RTSP camera got one connection and one ffmpeg per
+    # viewer. The key carries the camera, so a changed URL or type gets an
+    # upstream of its own and the old one is shut down.
+    fanout_key = _external_fanout_key(printer_id, camera_url, camera_type)
+    await _retire_other_external_broadcasters(printer_id, keep=fanout_key)
+
+    def _external_factory(disconnect_event: asyncio.Event):
+        return _external_upstream(generate_mjpeg_stream, printer_id, camera_url, camera_type, fps, disconnect_event)
+
+    async def _is_client_gone() -> bool:
+        try:
+            return await request.is_disconnected()
+        except Exception:
+            return True
+
+    single_reader = not printer.external_camera_snapshot_url
+
+    def _log_external_detach(remaining: int) -> None:
+        logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
+
+    async def external_viewer():
+        """One viewer of the shared upstream."""
+        # Chamber light while the viewer watches (#1655), switched on before
+        # subscribing: the first subscriber starts the upstream, whose first
+        # frame should already be lit.
+        async with camera_light(printer, wait=False):
+            # Subscribed and counted here, not in the handler: a body that
+            # never starts (the client left first) never runs the finally
+            # that undoes it.
+            broadcaster = await get_or_create_broadcaster(fanout_key, _external_factory)
+            try:
+                queue = await broadcaster.subscribe()
+            except RuntimeError:
+                # Stopped between the lookup and the subscribe (grace teardown).
+                broadcaster = await get_or_create_broadcaster(fanout_key, _external_factory)
+                queue = await broadcaster.subscribe()
+            _active_external_streams[printer_id] = _active_external_streams.get(printer_id, 0) + 1
+            if single_reader:
+                _external_live_readers[printer_id] = _external_live_readers.get(printer_id, 0) + 1
+            # When the shared upstream first started (setdefault), as for the
+            # printer's own camera; its end clears it.
+            _stream_start_times.setdefault(printer_id, time.time())
+            logger.info("Camera viewer attached to %s (subscribers=%d)", fanout_key, broadcaster.subscriber_count)
+            try:
+                # aclosing, so a closed response unsubscribes at once, not
+                # when the generator is collected.
+                with _viewer_stream(printer_id, viewer) as stop_event:
+                    async with contextlib.aclosing(
+                        iter_subscriber(
+                            broadcaster,
+                            queue,
+                            is_disconnected=_is_client_gone,
+                            on_unsubscribe=_log_external_detach,
+                            stop_event=stop_event,
+                        )
+                    ) as chunks:
+                        async for chunk in chunks:
+                            yield chunk
+            finally:
+                remaining = _active_external_streams.get(printer_id, 0) - 1
+                if remaining > 0:
+                    _active_external_streams[printer_id] = remaining
+                else:
+                    _active_external_streams.pop(printer_id, None)
+                if single_reader:
+                    readers = _external_live_readers.get(printer_id, 0) - 1
+                    if readers > 0:
+                        _external_live_readers[printer_id] = readers
+                    else:
+                        _external_live_readers.pop(printer_id, None)
+                logger.info("External camera viewer left printer %s", printer_id)
+
+    return external_viewer()
 
 
 async def _built_in_viewer(
@@ -1596,100 +1690,16 @@ async def camera_stream(
 
     # Check for external camera first
     if printer.external_camera_enabled and printer.external_camera_url:
-        # NB: no `import time` / `import uuid` here, and don't reintroduce them.
-        # A local import anywhere in this function makes the name function-local
-        # for the WHOLE function, so the RTSP/chamber path below — which never
-        # executes this branch — would raise UnboundLocalError on any printer
-        # without an external camera. Both are imported at module level.
-        from backend.app.services.external_camera import generate_mjpeg_stream
 
-        # Limit external camera FPS to reduce browser load
-        fps = min(max(fps, 1), 15)
-        logger.info(
-            "Using external camera (%s) for printer %s at %s fps", printer.external_camera_type, printer_id, fps
-        )
-
-        camera_url = printer.external_camera_url
-        # None and "" take the same branch in generate_mjpeg_stream.
-        camera_type = printer.external_camera_type or ""
-
-        # Fan-out (RC-C6), as for the printer's own camera (#1089): one upstream
-        # per camera, shared by every viewer. A USB camera allows one V4L2
-        # handle, so a second viewer with its own upstream failed with "device
-        # busy"; an MJPEG or RTSP camera got one connection and one ffmpeg per
-        # viewer. The key carries the camera, so a changed URL or type gets an
-        # upstream of its own and the old one is shut down.
-        fanout_key = _external_fanout_key(printer_id, camera_url, camera_type)
-        await _retire_other_external_broadcasters(printer_id, keep=fanout_key)
-
-        def _external_factory(disconnect_event: asyncio.Event):
-            return _external_upstream(generate_mjpeg_stream, printer_id, camera_url, camera_type, fps, disconnect_event)
-
-        async def _is_client_gone() -> bool:
-            try:
-                return await request.is_disconnected()
-            except Exception:
-                return True
-
-        single_reader = not printer.external_camera_snapshot_url
-
-        def _log_external_detach(remaining: int) -> None:
-            logger.info("Camera viewer detached from %s (subscribers=%d)", fanout_key, remaining)
-
-        async def external_viewer():
-            """One viewer of the shared upstream."""
-            # Chamber light while the viewer watches (#1655), switched on before
-            # subscribing: the first subscriber starts the upstream, whose first
-            # frame should already be lit.
-            async with camera_light(printer, wait=False):
-                # Subscribed and counted here, not in the handler: a body that
-                # never starts (the client left first) never runs the finally
-                # that undoes it.
-                broadcaster = await get_or_create_broadcaster(fanout_key, _external_factory)
-                try:
-                    queue = await broadcaster.subscribe()
-                except RuntimeError:
-                    # Stopped between the lookup and the subscribe (grace teardown).
-                    broadcaster = await get_or_create_broadcaster(fanout_key, _external_factory)
-                    queue = await broadcaster.subscribe()
-                _active_external_streams[printer_id] = _active_external_streams.get(printer_id, 0) + 1
-                if single_reader:
-                    _external_live_readers[printer_id] = _external_live_readers.get(printer_id, 0) + 1
-                # When the shared upstream first started (setdefault), as for the
-                # printer's own camera; its end clears it.
-                _stream_start_times.setdefault(printer_id, time.time())
-                logger.info("Camera viewer attached to %s (subscribers=%d)", fanout_key, broadcaster.subscriber_count)
-                try:
-                    # aclosing, so a closed response unsubscribes at once, not
-                    # when the generator is collected.
-                    with _viewer_stream(printer_id, viewer) as stop_event:
-                        async with contextlib.aclosing(
-                            iter_subscriber(
-                                broadcaster,
-                                queue,
-                                is_disconnected=_is_client_gone,
-                                on_unsubscribe=_log_external_detach,
-                                stop_event=stop_event,
-                            )
-                        ) as chunks:
-                            async for chunk in chunks:
-                                yield chunk
-                finally:
-                    remaining = _active_external_streams.get(printer_id, 0) - 1
-                    if remaining > 0:
-                        _active_external_streams[printer_id] = remaining
-                    else:
-                        _active_external_streams.pop(printer_id, None)
-                    if single_reader:
-                        readers = _external_live_readers.get(printer_id, 0) - 1
-                        if readers > 0:
-                            _external_live_readers[printer_id] = readers
-                        else:
-                            _external_live_readers.pop(printer_id, None)
-                    logger.info("External camera viewer left printer %s", printer_id)
+        async def _generate_external():
+            # Counted, so the shared ffmpeg sends the full frame rate (#2706).
+            with camera_h264.mjpeg_viewer(printer_id):
+                async with contextlib.aclosing(await _external_viewer(printer, request, fps, viewer)) as chunks:
+                    async for chunk in chunks:
+                        yield chunk
 
         return StreamingResponse(
-            _while_allowed(external_viewer(), opener, printer_id),
+            _while_allowed(_generate_external(), opener, printer_id),
             media_type="multipart/x-mixed-replace; boundary=frame",
             headers={
                 "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -1727,22 +1737,21 @@ async def camera_h264_stream(
 
     One endless response: an init segment, then fragments, and a new init
     segment whenever the camera session restarts. 404 for a camera that does
-    not send H.264 (A1/P1, an external one): use ``/camera/stream`` there.
+    not send H.264 (A1/P1, an external one that is not RTSP): use
+    ``/camera/stream`` there.
     """
     async with database.async_session() as db:
         printer = await get_printer_or_404(printer_id, db)
         switched_off = await get_setting(db, "camera_h264") == "false"
-    if (
-        switched_off
-        or not camera_h264.SUPPORTED
-        or is_chamber_image_model(printer.model)
-        or (printer.external_camera_enabled and printer.external_camera_url)
-    ):
+    external = bool(printer.external_camera_enabled and printer.external_camera_url)
+    supported = printer.external_camera_type == "rtsp" if external else not is_chamber_image_model(printer.model)
+    if switched_off or not camera_h264.SUPPORTED or not supported:
         raise HTTPException(404, "This camera has no H.264 stream")
+    take_seat = _external_viewer if external else _built_in_viewer
 
     async def _generate():
         async with contextlib.aclosing(
-            camera_h264.watch(printer_id, lambda: _built_in_viewer(printer, request, 10, viewer))
+            camera_h264.watch(printer_id, lambda: take_seat(printer, request, 10, viewer))
         ) as segments:
             async for segment in segments:
                 yield segment

@@ -652,7 +652,7 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
   // The img gets its src from here, at commit, never from a prop (#3431).
   const attachImg = useStreamImgRef(imgRef, streamUrl);
   // The camera's own H.264 where it and the browser can (#2706), else the img.
-  const { useVideo, fallBack } = useLiveVideo(printerId, !externalCamera);
+  const { useVideo, fallBack } = useLiveVideo(printerId, true);
   const h264Url = withStreamToken(`/api/v1/printers/${printerId}/camera/h264?viewer=${viewerId}`);
   // The img's and the camera label's (#3870), which follows the picture.
   const imgTransform = `scale(${zoomLevel}) translate(${panOffset.x / zoomLevel}px, ${panOffset.y / zoomLevel}px) rotate(${printer?.camera_rotation || 0}deg)`;

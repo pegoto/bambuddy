@@ -24,6 +24,7 @@ from urllib.parse import urljoin, urlparse
 import aiohttp
 
 from backend.app.core.logging_filters import redact_url_credentials
+from backend.app.services import camera_h264
 from backend.app.utils.ffmpeg_output import (
     FFMPEG_RTSP_LOGLEVEL,
     NO_FFMPEG_OUTPUT,
@@ -960,6 +961,7 @@ async def generate_mjpeg_stream(
     on_process: Callable[[asyncio.subprocess.Process], None] | None = None,
     on_frame: Callable[[bytes], None] | None = None,
     stop_event: asyncio.Event | None = None,
+    h264_printer_id: int | None = None,
 ) -> AsyncGenerator[bytes, None]:
     """Generator yielding MJPEG frames for streaming.
 
@@ -987,6 +989,8 @@ async def generate_mjpeg_stream(
         stop_event: When set, the reconnect loops stop retrying — so an explicit
             stop (which kills the current ffmpeg) doesn't immediately respawn a
             new process and reacquire the device.
+        h264_printer_id: The printer whose H.264 viewers an ``rtsp`` camera
+            also serves, through the same ffmpeg (#2706).
 
     Yields:
         MJPEG frame data with HTTP multipart boundaries
@@ -1002,6 +1006,8 @@ async def generate_mjpeg_stream(
             except Exception:
                 logger.exception("on_frame callback raised")
         return _format_mjpeg_frame(frame)
+
+    h264_session: camera_h264.Session | None = None
 
     async def _reconnecting(open_session, label: str):
         """Yield frames across sessions, reconnecting after each that delivered.
@@ -1032,6 +1038,9 @@ async def generate_mjpeg_stream(
             task = asyncio.current_task()
             if task is not None and getattr(task, "cancelling", lambda: 0)():
                 break
+            if h264_session is not None and h264_session.outgrown():
+                # Ended by us, for a viewer who needs another output (#2706).
+                continue
             drops += 1
             logger.warning("External %s stream ended, reconnecting (drop %d)...", label, drops)
             await asyncio.sleep(2)
@@ -1050,9 +1059,15 @@ async def generate_mjpeg_stream(
         # One freeze watch for the whole stream: the still-scene rule compares a
         # new session's first frame with the one the last session froze on.
         freeze = _FreezeWatch()
-        async with contextlib.aclosing(
-            _reconnecting(lambda: _stream_rtsp(url, fps, on_process=on_process, freeze=freeze), "RTSP")
-        ) as frames:
+
+        def _open_rtsp():
+            nonlocal h264_session
+            if h264_printer_id is None:
+                return _stream_rtsp(url, fps, on_process=on_process, freeze=freeze)
+            h264_session = camera_h264.Session(h264_printer_id, built_in=False)
+            return _stream_rtsp(url, fps, on_process=on_process, freeze=freeze, h264=h264_session)
+
+        async with contextlib.aclosing(_reconnecting(_open_rtsp, "RTSP")) as frames:
             async for frame in frames:
                 yield _publish(frame)
 
@@ -1231,6 +1246,7 @@ async def _stream_rtsp(
     *,
     on_process: Callable[[asyncio.subprocess.Process], None] | None = None,
     freeze: _FreezeWatch | None = None,
+    h264: camera_h264.Session | None = None,
 ) -> AsyncGenerator[bytes, None]:
     """Stream frames from RTSP URL via ffmpeg.
 
@@ -1331,11 +1347,17 @@ async def _stream_rtsp(
     process = None
     log_watch = None
     try:
+        spawn_kwargs: dict = {}
+        if h264 is not None:
+            cmd, spawn_kwargs = h264.command(cmd)
         process = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **spawn_kwargs,
         )
+        if h264 is not None:
+            h264.start()
         # Register immediately — before the startup probe below — so a process
         # that hangs on connect (rather than exiting) is still reachable by the
         # stop endpoint / orphan janitor (#2675).
@@ -1391,6 +1413,8 @@ async def _stream_rtsp(
                     frame = buffer[: end_idx + 2]
                     buffer = buffer[end_idx + 2 :]
                     yield frame
+                    if h264 is not None and h264.outgrown():
+                        return
                     if freeze is not None and freeze.frozen(frame, time.monotonic()):
                         # Ending the session restarts ffmpeg (_reconnecting).
                         if freeze.still_scene:
@@ -1415,6 +1439,8 @@ async def _stream_rtsp(
             log_watch.cancel()
         if process and process.returncode is None:
             await _end_stream_ffmpeg(process)
+        if h264 is not None:
+            await h264.aclose()
         if proxy_server:
             await close_tls_proxy(proxy_server)
 

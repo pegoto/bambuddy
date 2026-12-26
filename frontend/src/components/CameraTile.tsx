@@ -322,7 +322,7 @@ export function CameraTile({
   );
   // The img gets its src from here, at commit, never from a prop (#3431).
   // The camera's own H.264 where it and the browser can (#2706), else the img.
-  const { useVideo, fallBack } = useLiveVideo(printerId, mode === 'live' && !externalCamera);
+  const { useVideo, fallBack } = useLiveVideo(printerId, mode === 'live');
   const showVideo = useVideo && !reopening;
   const attachImg = useStreamImgRef(imgRef, reopening ? undefined : mode === 'live' ? liveUrl : snapshotUrl);
 

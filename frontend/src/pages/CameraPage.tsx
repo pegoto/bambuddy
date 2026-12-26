@@ -720,7 +720,7 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
   // The img gets its src from here, at commit, never from a prop (#3431).
   const attachImg = useStreamImgRef(imgRef, currentUrl);
   // The camera's own H.264 where it and the browser can (#2706), else the img.
-  const { useVideo, fallBack } = useLiveVideo(id, streamMode === 'stream' && !externalCamera);
+  const { useVideo, fallBack } = useLiveVideo(id, streamMode === 'stream');
   const showVideo = useVideo && !!currentUrl;
   const h264Url = appendToken(`/api/v1/printers/${id}/camera/h264?viewer=${viewerId}`);
   // The img's and the camera label's (#3870), which follows the picture.

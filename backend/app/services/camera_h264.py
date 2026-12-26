@@ -205,8 +205,10 @@ def mjpeg_viewer(printer_id: int) -> Iterator[None]:
 class Session:
     """What one ffmpeg run sends for its printer, chosen when it starts."""
 
-    def __init__(self, printer_id: int | None) -> None:
+    def __init__(self, printer_id: int | None, *, built_in: bool = True) -> None:
         self._printer_id = printer_id
+        # A live-view switch changes only the printer's own camera (#3870).
+        self._built_in = built_in
         self.h264 = SUPPORTED and printer_id is not None and printer_id in _hubs and _hubs[printer_id].watched
         self.keyframes_only = self.h264 and not _mjpeg_viewers[printer_id]
         self._started = time.monotonic()
@@ -257,7 +259,7 @@ class Session:
     async def _pump(self, pipe) -> None:
         feed = hub(self._printer_id)
         feed.reset()
-        feed.outdated = lambda: camera_switch.is_stale(self._printer_id, self._started)
+        feed.outdated = lambda: self._built_in and camera_switch.is_stale(self._printer_id, self._started)
         reader = asyncio.StreamReader()
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), pipe

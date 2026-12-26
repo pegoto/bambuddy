@@ -202,3 +202,39 @@ async def test_with_real_ffmpeg(tmp_path):
         "-of", "csv=p=0", str(result), stdout=asyncio.subprocess.PIPE,
     )  # fmt: skip
     assert (await probe.stdout.read()).decode().strip() == "h264,90"
+
+
+async def test_an_external_camera_restarts_at_once_for_an_h264_viewer(monkeypatch):
+    """Its ffmpeg starts again with the output, without the wait after a drop."""
+    from backend.app.services import external_camera
+
+    sessions = []
+
+    async def fake_stream(url, fps, *, on_process, freeze, h264):
+        sessions.append(h264.h264)
+        while not h264.outgrown():
+            yield b"jpeg"
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(external_camera, "_stream_rtsp", fake_stream)
+    monkeypatch.setattr(external_camera.asyncio, "sleep", asyncio.sleep)
+    stream = external_camera.generate_mjpeg_stream("rtsp://cam/x", "rtsp", h264_printer_id=1)
+    with camera_h264.mjpeg_viewer(1):
+        await anext(stream)
+        with camera_h264.hub(1).viewer():
+            await asyncio.wait_for(anext(stream), 1)
+            await asyncio.wait_for(anext(stream), 1)
+            assert sessions == [False, True]
+    await stream.aclose()
+
+
+async def test_a_live_view_switch_does_not_touch_an_external_picture(monkeypatch):
+    monkeypatch.setattr(camera_h264.camera_switch, "is_stale", lambda *_: True)
+    with camera_h264.hub(1).viewer():
+        for built_in in (True, False):
+            session = Session(1, built_in=built_in)
+            session.command(BASE)
+            session.start()
+            await asyncio.sleep(0)
+            assert camera_h264.hub(1).outdated() is built_in
+            await session.aclose()
