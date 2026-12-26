@@ -35,6 +35,7 @@ from backend.app.models.printer import Printer
 from backend.app.schemas.build_plate import (
     BuildPlateConfigResponse,
     BuildPlateConfigUpdate,
+    CapabilitiesUpdate,
     InstalledPlateUpdate,
     PlatePatternIn,
     PlatePatternInfo,
@@ -48,6 +49,7 @@ from backend.app.services.build_plate_config import (
     load_plate_config,
     save_plate_config,
 )
+from backend.app.services.printer_capabilities import clean_tags
 from backend.app.utils.bed_types import BED_TYPES, plate_label, same_pattern
 
 logger = logging.getLogger(__name__)
@@ -205,6 +207,34 @@ async def _update_patterns(db: AsyncSession, names: dict[tuple[str, str], str | 
     for job in (await db.execute(waiting)).scalars():
         key = _key(job.required_plate_type or "", job.required_plate_pattern)
         job.required_plate_pattern = names.get(key, job.required_plate_pattern)
+
+
+@router.put("/printers/{printer_id}/capabilities", response_model=PrinterResponse)
+async def set_capabilities(
+    printer_id: int,
+    payload: CapabilitiesUpdate,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
+) -> PrinterResponse:
+    """Record what a printer can do; queued jobs that need a tag only go where it is."""
+    printer = (await db.execute(select(Printer).where(Printer.id == printer_id))).scalar_one_or_none()
+    if printer is None:
+        raise HTTPException(404, "Printer not found")
+    try:
+        printer.capabilities = clean_tags(payload.capabilities) or None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    await db.commit()
+    await db.refresh(printer)
+    try:
+        # Same reload of the printer list as after a plate swap.
+        await ws_manager.send_printer_build_plate_changed(printer_id)
+    except Exception as e:
+        logger.warning("Failed to broadcast the capabilities of printer %s: %s", printer_id, e)
+    from backend.app.services.print_scheduler import scheduler as print_scheduler
+
+    print_scheduler.wake()
+    return PrinterResponse.model_validate(printer)
 
 
 @router.put("/printers/{printer_id}/installed-plate", response_model=PrinterResponse)

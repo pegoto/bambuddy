@@ -1127,6 +1127,7 @@ class PrinterManager:
         nozzle_mapping: str | None = None,
         nozzle_slot_extruders: str | None = None,
         plate_uses_only_external: bool = False,
+        skip_objects: list[int] | None = None,
     ) -> bool:
         """Start a print on a connected printer.
 
@@ -1163,6 +1164,7 @@ class PrinterManager:
                 nozzle_mapping=nozzle_mapping,
                 nozzle_slot_extruders=nozzle_slot_extruders,
                 plate_uses_only_external=plate_uses_only_external,
+                skip_objects=skip_objects,
             )
         return False
 
@@ -1948,6 +1950,7 @@ def printer_state_to_dict(
         # True / False / None. None = unknown or unsupported (A1 family). UI
         # uses this to drive the small status icon next to the AMS drying icon.
         "ams_filament_backup": state.ams_filament_backup,
+        "filament_backup_groups": state.filament_backup_groups,
         # Calibration stage tracking
         "stg_cur": state.stg_cur,
         "stg_cur_name": get_derived_status_name(state, model),

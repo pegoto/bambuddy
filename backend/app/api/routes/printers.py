@@ -1029,6 +1029,7 @@ async def _printer_status(db: AsyncSession, printer: Printer) -> PrinterStatus:
         firmware_version=state.firmware_version,
         developer_mode=state.developer_mode if state else None,
         ams_filament_backup=state.ams_filament_backup if state else None,
+        filament_backup_groups=state.filament_backup_groups if state else None,
         awaiting_plate_clear=printer_manager.is_awaiting_plate_clear(printer_id),
         queue_preheat=_queue_preheat_status(printer_id),
         supports_drying=supports_drying(printer.model, state.firmware_version),

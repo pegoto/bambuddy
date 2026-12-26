@@ -118,6 +118,7 @@ from backend.app.services import (
     print_dispatch_context,
     slot_filament_weight,
     slot_unlink_grace,
+    start_skips,
 )
 from backend.app.services.ams_assignment_lock import get_ams_assignment_lock
 from backend.app.services.archive import ArchiveService, peek_plate_index_in_3mf, swap_plate_suffix
@@ -2638,7 +2639,7 @@ async def on_printer_status_change(printer_id: int, state: PrinterState):
         f"{state.stg_cur}:{bed_target}:{nozzle_target}:"
         f"{state.cooling_fan_speed}:{state.big_fan1_speed}:{state.big_fan2_speed}:"
         f"{state.chamber_light}:{state.active_extruder}:{state.tray_now}:{vt_tray_key}:"
-        f"{ams_dry_key}:{ams_tray_key}:{state.door_open}:{state.ams_filament_backup}:{fts_key}"
+        f"{ams_dry_key}:{ams_tray_key}:{state.door_open}:{state.ams_filament_backup}:{state.filament_backup_groups}:{fts_key}"
     )
 
     # Fields that change only when the machine does (a nozzle swap, a firmware
@@ -3132,6 +3133,16 @@ def _tray_reports_no_filament(color: str, tray_type: str) -> bool:
     return not tray_type.strip() and color.strip().upper() in ("", "00000000")
 
 
+async def _lent_backup_slots(db, printer_id: int) -> set[tuple[int, int]]:
+    """Slots that carry another spool's settings for the running job (#4095)."""
+    from backend.app.models.printer import Printer
+    from backend.app.services.backup_spools import borrowed_slots
+    from backend.app.utils.tray_ids import TrayLayout
+
+    borrow = (await db.execute(select(Printer.backup_borrow).where(Printer.id == printer_id))).scalar_one_or_none()
+    return borrowed_slots(borrow, TrayLayout.from_state(printer_manager.get_status(printer_id))) if borrow else set()
+
+
 async def _unlink_stale_assignments(printer_id: int, ams_data: list, printing_now: bool) -> None:
     """Unlink built-in inventory assignments whose slot no longer holds their spool.
 
@@ -3176,6 +3187,7 @@ async def _unlink_stale_assignments(printer_id: int, ams_data: list, printing_no
             stale = []
             # Removals this pass is holding rather than unlinking (#3186).
             held: set[tuple] = set()
+            lent_slots = await _lent_backup_slots(db, printer_id)
             for assignment in assignments:
                 # External spool assignments (ams_id=255) live in vt_tray, not AMS data
                 if assignment.ams_id == 255:
@@ -3288,6 +3300,10 @@ async def _unlink_stale_assignments(printer_id: int, ams_data: list, printing_no
                         tray_uuid,
                     )
                     stale.append(assignment)
+                elif (assignment.ams_id, assignment.tray_id) in lent_slots:
+                    # Carries another spool's settings as its backup (#4095):
+                    # the same spool is still in there.
+                    continue
                 else:
                     cur_color = current_tray.get("tray_color", "")
                     cur_type = current_tray.get("tray_type", "")
@@ -14030,6 +14046,12 @@ async def lifespan(app: FastAPI):
 
     # Start the print scheduler
     spawn_background_task(print_scheduler.run(), name="print-scheduler")
+
+    # Jobs still printing with objects skipped from the start (#3670)
+    try:
+        await start_skips.resume_after_restart()
+    except Exception:
+        logging.exception("Could not pick up the skipped objects of running jobs")
 
     # Start the smart plug scheduler for time-based on/off
     smart_plug_manager.start_scheduler()

@@ -71,6 +71,7 @@ from backend.app.schemas.print_queue import (
     QueueVariantSummary,
 )
 from backend.app.services import plate_clear, slicer_ams_pick
+from backend.app.services.archive import extract_printable_objects_from_archive
 from backend.app.services.archive_cost_estimate import SpoolmanOnce
 from backend.app.services.filament_deficit import compute_deficit_for_queue_item
 from backend.app.services.filament_requirements import overrides_for_plate
@@ -183,6 +184,29 @@ def _plate_type_from_3mf(file_path: Path | None, plate_id: int | None) -> str | 
     except Exception as e:  # a plate hint must never break queueing
         logger.debug("Could not read bed type from %s: %s", file_path, e)
         return None
+
+
+def _checked_job_options(values: dict, file_path: Path | None, plate_id: int | None) -> dict:
+    """Validate capabilities, skipped objects and the backup plan of a request (#1306, #3670, #4095)."""
+    from backend.app.services import backup_spools, printer_capabilities, start_skips
+
+    out: dict = {}
+    try:
+        if "required_capabilities" in values:
+            out["required_capabilities"] = printer_capabilities.clean_tags(values["required_capabilities"]) or None
+        if "backup_plan" in values:
+            out["backup_plan"] = backup_spools.clean_plan(values["backup_plan"])
+        if "skip_objects" in values:
+            out["skip_objects"] = start_skips.clean_ids(values["skip_objects"]) or None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if skipped := out.get("skip_objects"):
+        objects, _bbox = extract_printable_objects_from_archive(file_path, plate_id) if file_path else ({}, None)
+        if unknown := [oid for oid in skipped if oid not in objects]:
+            raise HTTPException(400, f"Not objects of this plate: {unknown}")
+        if len(skipped) >= len(objects):
+            raise HTTPException(400, "At least one object must be printed")
+    return out
 
 
 def _requested_plate_type(value: str | None) -> str:
@@ -811,6 +835,9 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "waiting_reason": item.waiting_reason,
         "required_plate_type": item.required_plate_type,
         "required_plate_pattern": item.required_plate_pattern,
+        "required_capabilities": item.required_capabilities,
+        "skip_objects": item.skip_objects,
+        "backup_plan": item.backup_plan,
         "archive_id": item.archive_id,
         "library_file_id": item.library_file_id,
         "cost_center_id": item.cost_center_id,
@@ -1205,6 +1232,30 @@ def _may_start_item(
         except HTTPException:
             return False
     return True
+
+
+@router.get("/filament-demand")
+async def queue_filament_demand(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.QUEUE_READ_ALL,
+            Permission.QUEUE_READ_OWN,
+        )
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+) -> list[dict]:
+    """Grams per filament the waiting and running jobs use, next to the stock (#1497)."""
+    from backend.app.services.queue_demand import demand_query, queue_demand
+
+    user, can_read_all = auth_result
+    query = demand_query()
+    if user is not None and not can_read_all:
+        query = query.where(PrintQueueItem.created_by_id == user.id)
+    if (clause := printer_scope.where(PrintQueueItem.printer_id)) is not None:
+        query = query.where(clause)
+    items = list((await db.execute(query)).scalars().all())
+    return [line.to_dict() for line in await queue_demand(db, items)]
 
 
 @router.get("/todo", response_model=QueueTodoResponse)
@@ -2005,6 +2056,18 @@ async def add_to_queue(
         raise HTTPException(400, "A plate pattern cannot be combined with printer alternatives")
     required_plate_pattern = await _validate_plate_pattern(db, data.required_plate_pattern, required_plate_type)
 
+    if variant_specs and (data.skip_objects or (data.backup_plan or {}).get("mode") == "slots"):
+        # Object ids and trays belong to one file on one printer.
+        raise HTTPException(400, "Skipped objects and backup slots cannot be combined with printer alternatives")
+    if (data.backup_plan or {}).get("mode") == "slots" and data.printer_id is None:
+        raise HTTPException(400, "Backup slots need a specific printer")
+    job_options = await asyncio.to_thread(
+        _checked_job_options,
+        {key: getattr(data, key) for key in ("required_capabilities", "skip_objects", "backup_plan")},
+        file_path,
+        data.plate_id,
+    )
+
     # Validate quantity
     quantity = max(1, data.quantity)
 
@@ -2217,6 +2280,7 @@ async def add_to_queue(
             filament_overrides=filament_overrides_json,
             required_plate_type=required_plate_type,
             required_plate_pattern=required_plate_pattern,
+            **job_options,
             archive_id=data.archive_id,
             library_file_id=data.library_file_id,
             cost_center_id=data.cost_center_id,
@@ -3479,6 +3543,25 @@ async def update_queue_item(
         update_data["required_plate_type"] = _plate_type_from_3mf(
             await _resolve_source_path(db, item), update_data["plate_id"]
         )
+    # Object ids belong to one plate, and chosen backup slots to one printer:
+    # moving the job elsewhere drops them unless the edit says otherwise.
+    new_plate = update_data.get("plate_id", item.plate_id)
+    if new_plate != item.plate_id and item.skip_objects and "skip_objects" not in update_data:
+        update_data["skip_objects"] = None
+    new_printer = update_data.get("printer_id", item.printer_id)
+    if (
+        new_printer != item.printer_id
+        and (item.backup_plan or {}).get("mode") == "slots"
+        and "backup_plan" not in update_data
+    ):
+        update_data["backup_plan"] = None
+    if (update_data.get("backup_plan") or {}).get("mode") == "slots" and new_printer is None:
+        raise HTTPException(400, "Backup slots need a specific printer")
+    if update_data.get("skip_objects") and item.variants:
+        raise HTTPException(400, "Skipped objects cannot be combined with printer alternatives")
+    update_data.update(
+        await asyncio.to_thread(_checked_job_options, update_data, await _resolve_source_path(db, item), new_plate)
+    )
     # A pattern belongs to one plate type. When the type changes and the caller
     # did not say which pattern to use, drop it rather than reject an edit that
     # only moved the job to another plate of the file.

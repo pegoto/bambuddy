@@ -256,6 +256,7 @@ class PrinterResponse(PrinterBase):
     plate_changer_show_count: bool = True  # #3575
     installed_plate_type: str | None = None  # #1306; null = not tracked
     installed_plate_pattern: str | None = None  # #1306
+    capabilities: list[str] | None = None  # #1306
     created_at: datetime
     updated_at: datetime
 
@@ -827,6 +828,9 @@ class PrinterStatus(BaseModel):
     # True = ON, False = OFF, None = unknown / unsupported (A1 family — protocol field
     # not yet identified). UI treats None as "status unavailable", not as a hard disable.
     ams_filament_backup: bool | None = None
+    # Slots the printer itself lists as each other's backup (#4095), global tray
+    # ids; None = the printer does not report it.
+    filament_backup_groups: list[list[int]] | None = None
     # Queue: printer is awaiting the user to acknowledge the build plate is cleared
     # after a finished/failed print. Persisted across restarts (#961).
     awaiting_plate_clear: bool = False

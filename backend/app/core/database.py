@@ -6002,6 +6002,14 @@ async def _run_migrations(conn):
     await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN required_plate_pattern VARCHAR(64)")
     await _safe_execute(conn, "ALTER TABLE print_queue_variants ADD COLUMN required_plate_type VARCHAR(32)")
 
+    # Migration: printer capabilities (#1306), objects skipped from the start
+    # (#3670) and backup spools per job (#4095). NULL keeps today's behaviour.
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN capabilities JSON")
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN backup_borrow JSON")
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN required_capabilities JSON")
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN skip_objects JSON")
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN backup_plan JSON")
+
     # Data migration: printer locations as the locations API stores them (#2962).
     await _migrate_normalize_printer_locations(conn)
 

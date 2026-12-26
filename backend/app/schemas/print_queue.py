@@ -113,6 +113,9 @@ class PrintQueueItemCreate(BaseModel):
     # A plate pattern set up under the file's plate type, e.g. "Carbon Fiber"
     # for a 3D Effect sheet. Null = any plate of that type.
     required_plate_pattern: str | None = None
+    required_capabilities: list[str] | None = None  # Printer capability tags the job needs (#1306)
+    skip_objects: list[int] | None = None  # Objects left out from the start, by identify_id (#3670)
+    backup_plan: dict | None = None  # Which spools take over at a runout (#4095)
     # Either archive_id OR library_file_id must be provided
     archive_id: int | None = None
     library_file_id: int | None = None
@@ -192,6 +195,9 @@ class PrintQueueItemUpdate(IgnoresNullForRequiredColumns):
     filament_overrides: list[dict] | None = None  # Filament overrides for model-based assignment
     required_plate_type: str | None = None  # Build plate constraint (#1306); "any"/null clears it
     required_plate_pattern: str | None = None  # Build plate pattern (#1306); null clears it
+    required_capabilities: list[str] | None = None  # Printer capability tags the job needs (#1306)
+    skip_objects: list[int] | None = None  # Objects left out from the start, by identify_id (#3670)
+    backup_plan: dict | None = None  # Which spools take over at a runout (#4095)
     position: int | None = None
     scheduled_time: NaiveUTCDatetime = None
     require_previous_success: bool | None = None
@@ -277,6 +283,9 @@ class PrintQueueItemResponse(BaseModel):
     gate_failed_models: list[str] = []
     required_plate_type: str | None = None  # Build plate base type the job needs (#1306)
     required_plate_pattern: str | None = None  # Build plate pattern the job asked for (#1306)
+    required_capabilities: list[str] | None = None  # Printer capability tags the job needs (#1306)
+    skip_objects: list[int] | None = None  # Objects left out from the start, by identify_id (#3670)
+    backup_plan: dict | None = None  # Which spools take over at a runout (#4095)
     archive_id: int | None  # None if library_file_id is set (archive created at print start)
     library_file_id: int | None  # For queue items from library files
     cost_center_id: int | None = None

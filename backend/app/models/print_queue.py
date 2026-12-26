@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.core.database import Base
@@ -37,6 +37,12 @@ class PrintQueueItem(Base):
     # A pattern the job asked for ("print on the Carbon Fiber plate"), within
     # required_plate_type. NULL = any plate of that type.
     required_plate_pattern: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Printer capability tags the job needs (#1306). NULL = none.
+    required_capabilities: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Objects of the plate left out from the start, by identify_id (#3670).
+    skip_objects: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Which spools take over at a runout (#4095); see services/backup_spools.
+    backup_plan: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Waiting reason - explains why a model-based job hasn't started yet
     # Set by scheduler when no matching printer is available
     waiting_reason: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -64,6 +64,12 @@ class BuildPlateConfigResponse(BaseModel):
     pattern_suggestions: list[str]
 
 
+class CapabilitiesUpdate(BaseModel):
+    """Body for the capability tags of a printer (#1306)."""
+
+    capabilities: list[str]
+
+
 class InstalledPlateUpdate(BaseModel):
     """Body for recording the plate on a printer; a null ``plate_type`` stops tracking it."""
 

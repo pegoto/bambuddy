@@ -94,6 +94,11 @@ class Printer(Base):
     # Fiber"). A NULL type means "not tracked": the printer accepts any job.
     installed_plate_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     installed_plate_pattern: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Free-text capability tags (#1306), e.g. ["Enclosure", "Hardened nozzle"].
+    capabilities: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    # Slots lent out as backup spools for the running job, with their own
+    # settings to give back (#4095); see services/backup_spools.
+    backup_borrow: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Optional per-printer WLED preset mapping. WLED owns all visual effects.
     wled_config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

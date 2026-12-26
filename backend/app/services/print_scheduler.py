@@ -51,11 +51,13 @@ from backend.app.schemas.settings import (
     QUEUE_MAX_WAIT_HOURS_MIN,
 )
 from backend.app.services import (
+    backup_spools,
     drying_preflight,
     kprofile_drift,
     plate_clear,
     print_dispatch_context,
     slicer_ams_pick,
+    start_skips,
     stock_forecast,
 )
 from backend.app.services.ams_rfid_reread import MAX_SLOTS as _RFID_MAX_SLOTS, reread_slots, unread_slots
@@ -98,6 +100,7 @@ from backend.app.services.mqtt_relay import mqtt_relay
 from backend.app.services.notification_service import notification_service
 from backend.app.services.plate_changer import is_count_pending, is_count_unknown
 from backend.app.services.print_cost_estimate import estimate_queue_source_cost
+from backend.app.services.printer_capabilities import fitting_printers, missing_tags
 from backend.app.services.printer_manager import (
     printer_manager,
     printer_tray_layout,
@@ -2182,6 +2185,8 @@ class PrintScheduler:
     DEFAULT_DRYING_PRESETS: dict[str, dict[str, int]] = DEFAULT_MATERIAL_TABLE
 
     def __init__(self):
+        # Printers whose lent backup slots are not restored yet (#4095).
+        self._backup_restore_pending: set[int] = set()
         self._running = False
         self._check_interval = 30  # seconds
         # After a pass that actually dispatched something, loop again almost
@@ -2492,6 +2497,7 @@ class PrintScheduler:
                 # the next restart.
                 await self._clear_stale_dispatch_claims()
                 await self._close_stranded_printing_items()
+                await self._restore_backup_spools()
                 dispatched = await self.check_queue()
             except Exception as e:
                 logger.error("Scheduler error: %s", e)
@@ -2499,6 +2505,14 @@ class PrintScheduler:
             # Re-check quickly after a productive pass so a draining batch does
             # not stall behind the idle interval; otherwise sleep normally (#2555).
             await self._sleep_or_wake(self._fast_check_interval if dispatched else self._check_interval)
+
+    async def _restore_backup_spools(self) -> None:
+        """Give slots lent out as backups their own settings back (#4095)."""
+        try:
+            async with async_session() as db:
+                self._backup_restore_pending = await backup_spools.restore_finished(db)
+        except Exception:
+            logger.exception("Restoring backup spool slots failed")
 
     async def _close_stranded_printing_items(self) -> None:
         """Close a ``printing`` row the completion event never closed (#2829).
@@ -3083,6 +3097,8 @@ class PrintScheduler:
                 .where(PrintQueueItem.printer_id.is_not(None))
             )
             busy_printers: set[int] = {pid for (pid,) in busy_result.all() if pid is not None}
+            # Slots still carrying a backup's borrowed settings (#4095).
+            busy_printers |= self._backup_restore_pending
             # Of those, the printers a print runs or is being started on: the
             # print that decides "Only if the previous print succeeded" has not
             # ended there, so a failed last print does not hold them (#4021).
@@ -3496,6 +3512,22 @@ class PrintScheduler:
                     creator_scopes[user_id] = await resolve_user_id_printer_scope(db, user_id)
                 return creator_scopes[user_id]
 
+            # Capability tags per active printer (#1306), read when a job needs one.
+            capabilities: dict[int, tuple[str | None, list | None]] = {}
+            if any(item.required_capabilities for item in items):
+                rows = await db.execute(
+                    select(Printer.id, Printer.model, Printer.capabilities).where(Printer.is_active.is_(True))
+                )
+                capabilities = {pid: (model, tags) for pid, model, tags in rows.all()}
+
+            async def job_scope(item: PrintQueueItem) -> PrinterScope:
+                """The printers *item* may go to: its creator's that have what it needs."""
+                scope = await _creator_scope(item.created_by_id)
+                if not item.required_capabilities:
+                    return scope
+                have = {pid: tags for pid, (_model, tags) in capabilities.items()}
+                return scope.intersect(PrinterScope(fitting_printers(have, item.required_capabilities)))
+
             for item in items:
                 # Check scheduled time first (scheduled_time is stored in UTC from ISO string)
                 if item.scheduled_time:
@@ -3536,7 +3568,7 @@ class PrintScheduler:
                         item,
                         busy_printers | interlocked.keys() | drying_held,
                         require_plate_clear,
-                        await _creator_scope(item.created_by_id),
+                        await job_scope(item),
                         plate_check=plate_check_for(item, item.required_plate_type),
                     )
                 ):
@@ -3586,6 +3618,16 @@ class PrintScheduler:
                             notify=False,
                         )
                         skip_reasons["printer_out_of_scope"] = skip_reasons.get("printer_out_of_scope", 0) + 1
+                        continue
+
+                    # The printer lacks something the job needs (#1306). Not marked
+                    # busy: other jobs may go ahead on it.
+                    lacking = missing_tags(
+                        capabilities.get(item.printer_id, (None, None))[1], item.required_capabilities
+                    )
+                    if lacking:
+                        await hold_item(item, f"{printer_label(item.printer_id)} doesn't have: {', '.join(lacking)}")
+                        skip_reasons["capability"] = skip_reasons.get("capability", 0) + 1
                         continue
 
                     # Maintenance mode (#3922): no dispatch, and before the
@@ -4050,7 +4092,22 @@ class PrintScheduler:
                     # below: assigning a printer turns the key into the taken
                     # version's time.
                     ordered_by = _sjf_print_time(item)
-                    item_scope = await _creator_scope(item.created_by_id)
+                    item_scope = await job_scope(item)
+                    if item.required_capabilities:
+                        # Said here: with the printers filtered out, the matcher
+                        # would only report that none of the model is set up.
+                        models = {normalize_printer_model(c.target_model) or c.target_model for c in candidates}
+                        if not any(
+                            item_scope.allows(pid) and (normalize_printer_model(model) or model) in models
+                            for pid, (model, _tags) in capabilities.items()
+                        ):
+                            await hold_item(
+                                item,
+                                f"No {' / '.join(sorted(m for m in models if m))} has: "
+                                f"{', '.join(item.required_capabilities)}",
+                            )
+                            skip_reasons["capability"] = skip_reasons.get("capability", 0) + 1
+                            continue
                     printer_id = None
                     chosen: _ModelCandidate | None = None
                     per_model_reasons: list[tuple[str | None, str]] = []
@@ -13640,6 +13697,14 @@ class PrintScheduler:
                 pass  # toast is best-effort
             return
 
+        # Spools picked to take over at a runout (#4095). After the last check
+        # that can stop the dispatch, but before the row turns to printing:
+        # waiting for the slots takes seconds, and a cancel in them must win.
+        try:
+            await backup_spools.prepare(db, item, ams_mapping)
+        except Exception:
+            logger.exception("Queue item %s: setting up the backup spools failed", item.id)
+
         now_utc = datetime.now(timezone.utc)
         billing_run_id = str(uuid.uuid4())
         # Written with the move to printing, so a retried send replaces the
@@ -13980,9 +14045,14 @@ class PrintScheduler:
             nozzle_mapping=item.nozzle_mapping
             or (json.dumps(resolved_nozzle_mapping) if resolved_nozzle_mapping else None),
             nozzle_slot_extruders=nozzle_slot_extruders,
+            **({"skip_objects": item.skip_objects} if item.skip_objects else {}),
         )
 
         if started:
+            if item.skip_objects and item.printer_id is not None:
+                spawn_background_task(
+                    start_skips.watch(item.id, item.printer_id, item.skip_objects), name=f"start-skips-{item.id}"
+                )
             # The command is away, so the expectation is now legitimate and must
             # survive. Anything still in this dict when _dispatch_one exits gets
             # rolled back.

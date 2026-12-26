@@ -1653,6 +1653,9 @@ class PrinterState:
     # which uses the old protocol path; field not yet found). Consumers must treat
     # None as "no opinion" — preserving today's behaviour, NOT as "disabled".
     ams_filament_backup: bool | None = None
+    # Slots the firmware treats as each other's backup, from ``filam_bak`` of
+    # ``device.extruder.info`` (#4095). Global tray ids; None = not reported.
+    filament_backup_groups: list[list[int]] | None = None
 
 
 # Stage name mapping from BambuStudio DeviceManager.cpp
@@ -4101,6 +4104,28 @@ class BambuMQTTClient:
             return None
         return snow_tray
 
+    def _parse_backup_groups(self, info: list) -> None:
+        """Read ``filam_bak``: one slot bitmask per group of interchangeable spools (#4095)."""
+        reported = [e["filam_bak"] for e in info if isinstance(e, dict) and isinstance(e.get("filam_bak"), list)]
+        if not reported:
+            return
+        layout = self.tray_layout
+        tray_of_bit: dict[int, int] = {}
+        for ams_id, kind in layout.units:
+            for slot in range(rack_slot_count(kind) if is_rack_ams(kind) else 1 if ams_id >= 128 else 4):
+                bit = tray_flag_bit(ams_id, slot, kind)
+                if bit is not None:
+                    tray_of_bit[bit] = layout.global_tray_id(ams_id, slot)
+        groups: list[list[int]] = []
+        for masks in reported:
+            for mask in masks:
+                if not isinstance(mask, int) or isinstance(mask, bool):
+                    continue
+                group = sorted(tray for bit, tray in tray_of_bit.items() if mask >> bit & 1)
+                if len(group) > 1 and group not in groups:
+                    groups.append(group)
+        self.state.filament_backup_groups = groups
+
     def _parse_extruder_slots(self, data: dict) -> None:
         """Read which AMS slot each extruder is fed from — ``device.extruder.info``.
 
@@ -4114,6 +4139,8 @@ class BambuMQTTClient:
         info = device.get("extruder", {}).get("info") if isinstance(device.get("extruder"), dict) else None
         if not isinstance(info, list) or not info:
             return
+
+        self._parse_backup_groups(info)
 
         slots: dict[int, ExtruderSlot] = {}
         for entry in info:
@@ -7318,6 +7345,7 @@ class BambuMQTTClient:
         nozzle_mapping: str | None = None,
         nozzle_slot_extruders: str | None = None,
         plate_uses_only_external: bool = False,
+        skip_objects: list[int] | None = None,
     ):
         """Start a print job on the printer.
 
@@ -7356,6 +7384,8 @@ class BambuMQTTClient:
                 positions using the live `device.nozzle` state. When it
                 cannot be resolved the field is omitted and the firmware
                 picks, as it did before this existed.
+            skip_objects: Objects left out from the start, by identify_id
+                (#3670). services/start_skips checks the printer obeys.
 
         Returns True when the start command was published, False otherwise
         (not connected, or the printer is already busy — see the run-state
@@ -7630,6 +7660,10 @@ class BambuMQTTClient:
             if self.model and self.model.upper().strip() in ("P2S", "N7"):
                 command["print"]["vibration_cali"] = False
                 logger.debug("[%s] P2S detected: disabling vibration_cali", self.serial_number)
+
+            # Only when asked for, so every other print goes out unchanged.
+            if skip_objects:
+                command["print"]["skip_objects"] = [int(oid) for oid in skip_objects]
 
             # Add AMS mapping if provided
             if ams_mapping is not None:
@@ -8722,6 +8756,10 @@ class BambuMQTTClient:
         )
         for oid in expired:
             self._unconfirmed_skips.pop(oid, None)
+
+    def confirmed_skipped_objects(self) -> set[int]:
+        """Skipped objects the printer itself lists, without those only asked for."""
+        return set(self.state.skipped_objects) - set(self._unconfirmed_skips)
 
     def skip_objects(self, object_ids: list[int]) -> bool:
         """Skip specific objects during a print.
