@@ -272,7 +272,10 @@ describe('AiDetectionModal paused for the camera (#3870)', () => {
     withPermissions(['printers:read', 'camera:view', 'printers:control']);
     renderPaused();
     await screen.findByRole('button', { name: 'Switch to Chamber' });
-    expect(screen.queryByRole('button', { name: /for detection instead/ })).not.toBeInTheDocument();
+    // Everything is allowed until the user's permissions have loaded.
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /for detection instead/ })).not.toBeInTheDocument(),
+    );
   });
 
   it('names the cameras the other way round for a printer set to BirdsEye', async () => {

@@ -191,7 +191,7 @@ class FakePrinter:
     """Answers slot settings the way a printer does: they show up in its report."""
 
     def __init__(self, trays, backup=False):
-        self.trays, self.deaf = trays, False
+        self.trays, self.deaf, self.k_filaments = trays, False, []
         self.state = SimpleNamespace(
             connected=True, state="IDLE", ams_filament_backup=backup, ams_extruder_map={}, raw_data=None
         )
@@ -202,7 +202,15 @@ class FakePrinter:
 
     def ams_set_filament_setting(self, ams_id, slot, **values):
         if not self.deaf:
+            values["cols"], values["ctype"] = values.pop("tray_colors", None), values.pop("tray_ctype", None)
             self.trays[slot] = {**self.trays[slot], **values}
+            self._report()
+        return True
+
+    def extrusion_cali_sel(self, ams_id, tray_id, cali_idx, filament_id, nozzle_diameter):
+        self.k_filaments.append(filament_id)
+        if not self.deaf:
+            self.trays[tray_id]["cali_idx"] = cali_idx
             self._report()
         return True
 
@@ -264,6 +272,22 @@ async def test_slots_are_lent_and_given_back(ctx, fake):  # noqa: F811
     assert fake.trays[1]["tray_color"] == "00FF00FF"
     assert fake.state.ams_filament_backup is False
     assert await _borrow(ctx) is None
+
+
+async def test_flow_profile_and_colours_travel_with_the_settings(ctx, fake):  # noqa: F811
+    fake.trays[0]["cali_idx"] = 3
+    fake.trays[1].update(cali_idx=7, cols=["00FF00FF", "0000FFFF"], ctype=1)
+    fake.trays[2]["cali_idx"] = -1
+    fake._report()
+    fake.state.kprofiles = [SimpleNamespace(slot_id=7, nozzle_diameter="0.4", filament_id="P1234567")]
+    item_id = await _lend(ctx, {"mode": "material"})
+    assert [fake.trays[t]["cali_idx"] for t in (0, 1, 2)] == [3, 3, 3]
+    await _set(ctx, PrintQueueItem, item_id, status="completed")
+    await _restore(ctx)
+    assert [fake.trays[t]["cali_idx"] for t in (0, 1, 2)] == [3, 7, -1]
+    assert (fake.trays[1]["cols"], fake.trays[1]["ctype"]) == (["00FF00FF", "0000FFFF"], 1)
+    # The profile is named by the filament it was calibrated under.
+    assert "P1234567" in fake.k_filaments
 
 
 async def test_a_restore_that_does_not_land_is_kept_and_retried(ctx, fake):  # noqa: F811

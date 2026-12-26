@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { CheckSquare, ChevronDown, ChevronRight, Loader2, Square } from 'lucide-react';
@@ -25,7 +25,7 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
     queryFn: () => api.getPlateObjects(source.kind, source.id, plateId),
     staleTime: 5 * 60_000,
   });
-  const objects = data?.objects ?? [];
+  const objects = useMemo(() => data?.objects ?? [], [data]);
   const pickUrl = open && data?.has_pick ? api.getPlateViewUrl(source.kind, source.id, plateId, 'pick') : null;
 
   useEffect(() => {
@@ -49,6 +49,17 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
     };
   }, [pickUrl]);
 
+  // Some files carry pictures of an earlier slice, whose ids are not this
+  // plate's: a tap would then pick nothing, or the wrong object.
+  const pictureFits = useMemo(() => {
+    if (!mask) return false;
+    const ids = new Set(objects.map((object) => object.id));
+    for (let at = 0; at < mask.data.length; at += 4) {
+      if (mask.data[at + 3] && ids.has(mask.data[at] + (mask.data[at + 1] << 8) + (mask.data[at + 2] << 16))) return true;
+    }
+    return false;
+  }, [mask, objects]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     const context = canvas?.getContext('2d');
@@ -65,7 +76,7 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
       overlay.data.set([239, 68, 68, stripe ? 210 : 140], at);
     }
     context.putImageData(overlay, 0, 0);
-  }, [mask, skipped]);
+  }, [mask, pictureFits, skipped]);
 
   // One object is the whole print: nothing to leave out.
   if (!isLoading && objects.length < 2 && skipped.length === 0) return null;
@@ -98,9 +109,9 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
         <div className="px-3 pb-3 space-y-2">
           <p className="text-xs text-bambu-gray">{t('printModal.skipObjects.hint')}</p>
           <div className="grid gap-3 sm:grid-cols-2">
-            {data?.has_pick && (
-              <div className={`relative aspect-square rounded bg-gray-900 overflow-hidden ${mask ? 'cursor-crosshair' : ''}`}>
-                {data.has_top && (
+            {pictureFits && (
+              <div className="relative aspect-square rounded bg-gray-900 overflow-hidden cursor-crosshair">
+                {data?.has_top && (
                   <img
                     src={api.getPlateViewUrl(source.kind, source.id, plateId, 'top')}
                     alt=""
@@ -122,7 +133,7 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
               </div>
             )}
             <div className="max-h-64 overflow-y-auto">
-              {objects.map((object) => {
+              {objects.map((object, index) => {
                 const out = skipped.includes(object.id);
                 return (
                   <button
@@ -130,6 +141,7 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
                     type="button"
                     role="checkbox"
                     aria-checked={out}
+                    aria-label={object.name}
                     onClick={() => toggle(object.id)}
                     className="w-full flex items-center gap-2 py-1 text-left text-sm"
                   >
@@ -138,6 +150,7 @@ export function SkipObjectsPicker({ source, plateId, skipped, onChange }: SkipOb
                     ) : (
                       <Square className="w-4 h-4 flex-shrink-0 text-bambu-gray" />
                     )}
+                    <span className="w-5 flex-shrink-0 text-right text-xs text-bambu-gray">{index + 1}</span>
                     <span className={`truncate ${out ? 'text-red-400 line-through' : 'text-white'}`}>{object.name}</span>
                   </button>
                 );

@@ -33,6 +33,7 @@ from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
 from backend.app.services.filament_deficit import _extruder_side_for_ams, _live_trays, _tray_keys
 from backend.app.services.printer_manager import printer_manager
+from backend.app.services.slot_nozzle import resolve_slot_nozzle
 from backend.app.services.spool_tag_matcher import is_valid_tag
 from backend.app.utils.filament_types import canonical_filament_type
 from backend.app.utils.tray_ids import TrayLayout
@@ -40,7 +41,17 @@ from backend.app.utils.tray_ids import TrayLayout
 logger = logging.getLogger(__name__)
 
 MODES = ("pause", "material", "slots")
-_FIELDS = ("tray_info_idx", "tray_type", "tray_sub_brands", "tray_color", "nozzle_temp_min", "nozzle_temp_max")
+_FIELDS = (
+    "tray_info_idx",
+    "tray_type",
+    "tray_sub_brands",
+    "tray_color",
+    "cols",
+    "ctype",
+    "nozzle_temp_min",
+    "nozzle_temp_max",
+    "cali_idx",
+)
 _ACTIVE_STATES = ("PREPARE", "SLICING", "RUNNING", "PAUSE")
 CONFIRM_SECONDS = 12.0
 _POLL_SECONDS = 0.5
@@ -147,7 +158,7 @@ def _snapshot(printer_id: int) -> tuple[dict[int, dict], TrayLayout, dict[int, i
     return trays, layout, sides, {t for t in trays if layout.is_external(t)}
 
 
-def _send(client, layout: TrayLayout, tray_id: int, values: Mapping) -> bool:
+def _send(printer_id: int, client, layout: TrayLayout, tray_id: int, values: Mapping) -> bool:
     ams_id, slot = layout.slot_key(tray_id)
 
     def temp(value: object) -> int:
@@ -156,7 +167,8 @@ def _send(client, layout: TrayLayout, tray_id: int, values: Mapping) -> bool:
         except (TypeError, ValueError):
             return 0
 
-    return client.ams_set_filament_setting(
+    colors, ctype = values.get("cols"), values.get("ctype")
+    sent = client.ams_set_filament_setting(
         ams_id,
         slot,
         tray_info_idx=str(values.get("tray_info_idx") or ""),
@@ -165,7 +177,30 @@ def _send(client, layout: TrayLayout, tray_id: int, values: Mapping) -> bool:
         tray_color=str(values.get("tray_color") or "FFFFFFFF"),
         nozzle_temp_min=temp(values.get("nozzle_temp_min")),
         nozzle_temp_max=temp(values.get("nozzle_temp_max")),
+        tray_colors=[str(c) for c in colors] if isinstance(colors, list) and colors else None,
+        tray_ctype=temp(ctype) if ctype is not None else None,
     )
+    # The flow (K) profile is not part of the setting: a slot keeps the one of
+    # its former filament unless it is selected too.
+    cali_idx = values.get("cali_idx")
+    if sent and cali_idx is not None:
+        nozzle = resolve_slot_nozzle(client.state, ams_id, slot, printer_manager.get_model(printer_id)).diameter
+        client.extrusion_cali_sel(
+            ams_id=ams_id,
+            tray_id=slot,
+            cali_idx=temp(cali_idx),
+            filament_id=_k_filament(client.state, temp(cali_idx), nozzle) or str(values.get("tray_info_idx") or ""),
+            nozzle_diameter=nozzle,
+        )
+    return sent
+
+
+def _k_filament(state, cali_idx: int, nozzle: str) -> str | None:
+    """The filament a K profile is filed under, which its selection must name."""
+    for profile in getattr(state, "kprofiles", None) or []:
+        if profile.slot_id == cali_idx and profile.nozzle_diameter == nozzle and cali_idx >= 0:
+            return profile.filament_id or None
+    return None
 
 
 async def _confirmed(printer_id: int, expected: Mapping[int, Mapping]) -> set[int]:
@@ -218,7 +253,7 @@ async def prepare(db: AsyncSession, item: PrintQueueItem, ams_mapping: Iterable[
     if switch:
         client.set_ams_filament_backup(want_on)
     for tray_id, change in slots.items():
-        _send(client, layout, int(tray_id), change["lent"])
+        _send(printer_id, client, layout, int(tray_id), change["lent"])
     done = await _confirmed(printer_id, {int(t): change["lent"] for t, change in slots.items()})
     logger.info("Queue item %s: backup slots %s set on printer %s", item.id, sorted(done), printer_id)
     if len(done) < len(slots):
@@ -279,7 +314,7 @@ async def _restore(printer_id: int, client, borrow: dict) -> dict | None:
         if tray is None or not tray.get("tray_type") or _tagged(tray) or not _same_settings(tray, change["lent"]):
             continue
         expected[int(key)] = change["own"]
-        _send(client, layout, int(key), change["own"])
+        _send(printer_id, client, layout, int(key), change["own"])
     if borrow.get("backup_was") is not None:
         client.set_ams_filament_backup(borrow["backup_was"])
     if expected:

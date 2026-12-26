@@ -33,7 +33,7 @@ export function QueueFilamentDemand() {
             {t('queue.demand.short', { count: short.length })}
           </span>
         ) : (
-          <span className="text-xs text-bambu-gray">{t('queue.demand.summary', { count: lines.length })}</span>
+          <span className="text-xs text-bambu-gray">{t('queue.demand.summary')}</span>
         )}
         <span className="ml-auto text-bambu-gray">
           {shown ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}

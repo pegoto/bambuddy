@@ -2234,8 +2234,8 @@ describe('PrintModal — per-plate filament mapping (#2551 follow-up)', () => {
     await waitFor(() => expect(screen.getByText('Plate 2')).toBeInTheDocument());
     await user.click(screen.getByText('Plate 2'));
     await user.click(await screen.findByRole('button', { name: /any model/i }));
-    await waitFor(() => expect(screen.getByRole('combobox')).toBeInTheDocument());
-    await user.selectOptions(screen.getByRole('combobox'), 'X1C');
+    const model = (await screen.findByRole('option', { name: 'Select a model...' })).closest('select')!;
+    await user.selectOptions(model, 'X1C');
 
     await user.click(document.querySelector('button[type="submit"]') as HTMLElement);
 
@@ -3932,7 +3932,7 @@ describe('PrintModal — "Force color match" on a specific printer is saved (#34
       const custom = await screen.findAllByRole('checkbox', { name: /custom mapping/i });
       expect(custom).toHaveLength(2);
       for (const box of custom) await user.click(box);
-      await waitFor(() => expect(document.querySelectorAll('select')).toHaveLength(2));
+      await waitFor(() => expect(document.querySelectorAll('select:not(#print-modal-backup)')).toHaveLength(2));
       return Array.from(document.querySelectorAll('select'));
     };
 

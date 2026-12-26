@@ -1748,7 +1748,7 @@ export default {
   queue: {
     demand: {
       title: 'Filament for this queue',
-      summary: '{{count}} filaments, all in stock',
+      summary: 'All in stock',
       short: '{{count}} running short',
       filament: 'Filament',
       needed: 'Needed',
@@ -1759,7 +1759,7 @@ export default {
       note: 'All waiting and running jobs together. It does not look at which printer a spool is in.',
     },
     needsCapabilities: 'Needs a printer with: {{tags}}',
-    skipsObjects: '{{count}} objects skipped',
+    skipsObjects: 'Leaves out {{count}}',
     title: 'Print Queue',
     subtitle: 'Schedule and manage your print jobs',
     waiting: {
