@@ -127,7 +127,9 @@ def _job_slots(item: PrintQueueItem) -> list[dict]:
     if not stored:
         return []
     path = Path(stored)
-    slots = _requirements(path if path.is_absolute() else settings.base_dir / path, source.plate_id)
+    if not path.is_absolute():
+        path = settings.base_dir / path  # SEC-PATH-OK: stored by Bambuddy when the file was added, not user input
+    slots = _requirements(path, source.plate_id)
     if not slots:
         return []
     try:

@@ -34,6 +34,7 @@ NOT_A_ROW_UPDATE = {
     "SpoolmanFilamentPatch": "a Spoolman filament, not a database row",
     "FilamentProfileDefaultWrite": "replaces a default as a whole; its validator reads a null key field as empty",
     "InstalledPlateUpdate": "sets a printer's nullable plate columns; a null type means not tracked (#1306)",
+    "CapabilitiesUpdate": "sets a printer's nullable tag column as a whole; the list is required (#1306)",
     "BuildPlateConfigUpdate": "stored as settings, replaced as a whole (#1306)",
 }
 
