@@ -41,6 +41,18 @@ def exposed_cameras(ids: list[int]) -> list[str]:
     return [name for name in _ORDER if name in names]
 
 
+def live_view_is_external(printer) -> bool:
+    """The live view shows a camera the live-view switch does not change (#3870).
+
+    An external feed that relays the printer's own camera does change with it.
+    """
+    return bool(
+        printer.external_camera_enabled
+        and printer.external_camera_url
+        and getattr(printer, "external_camera_relays_printer", False) is not True
+    )
+
+
 def live_camera_for(state: "PrinterState | None") -> str | None:
     """The camera feeding the live view, or None when it does not matter.
 

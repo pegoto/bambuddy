@@ -76,6 +76,7 @@ from backend.app.utils.printer_cameras import (
     camera_id,
     captures_from_external_camera,
     live_camera_for,
+    live_view_is_external,
     plate_roi_for,
 )
 
@@ -2107,7 +2108,7 @@ async def switch_liveview_camera(
     # The live view's rule (enabled and a URL), as the UI hides the switch by,
     # not captures_from_external_camera's (which also needs a type): see there
     # for why they differ.
-    if printer.external_camera_enabled and printer.external_camera_url:
+    if live_view_is_external(printer):
         raise HTTPException(409, "This printer's live view uses an external camera")
     client = printer_manager.get_client(printer_id)
     if not client or not client.state.connected:

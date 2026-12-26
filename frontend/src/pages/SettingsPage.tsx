@@ -1351,7 +1351,7 @@ export function SettingsPage() {
   });
 
   const updatePrinterMutation = useMutation({
-    mutationFn: ({ id, data }: { id: number; data: Partial<{ external_camera_url: string | null; external_camera_type: string | null; external_camera_enabled: boolean; external_camera_snapshot_url: string | null; camera_rotation: number; camera_light_auto: boolean }> }) =>
+    mutationFn: ({ id, data }: { id: number; data: Partial<{ external_camera_url: string | null; external_camera_type: string | null; external_camera_enabled: boolean; external_camera_snapshot_url: string | null; camera_rotation: number; camera_light_auto: boolean; external_camera_relays_printer: boolean }> }) =>
       api.updatePrinter(id, data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['printers'] });
@@ -1782,12 +1782,13 @@ export function SettingsPage() {
     }, 800);
   };
 
-  const handleUpdatePrinterCamera = (printerId: number, updates: { type?: string; enabled?: boolean; rotation?: number; lightAuto?: boolean }) => {
-    const data: Partial<{ external_camera_type: string | null; external_camera_enabled: boolean; camera_rotation: number; camera_light_auto: boolean }> = {};
+  const handleUpdatePrinterCamera = (printerId: number, updates: { type?: string; enabled?: boolean; rotation?: number; lightAuto?: boolean; relaysPrinter?: boolean }) => {
+    const data: Partial<{ external_camera_type: string | null; external_camera_enabled: boolean; camera_rotation: number; camera_light_auto: boolean; external_camera_relays_printer: boolean }> = {};
     if (updates.type !== undefined) data.external_camera_type = updates.type || null;
     if (updates.enabled !== undefined) data.external_camera_enabled = updates.enabled;
     if (updates.rotation !== undefined) data.camera_rotation = updates.rotation;
     if (updates.lightAuto !== undefined) data.camera_light_auto = updates.lightAuto;
+    if (updates.relaysPrinter !== undefined) data.external_camera_relays_printer = updates.relaysPrinter;
     updatePrinterMutation.mutate({ id: printerId, data });
   };
 
@@ -5042,6 +5043,15 @@ export function SettingsPage() {
                                 </div>
                               </div>
                             )}
+                            <label className="flex items-start gap-2 text-xs text-bambu-gray cursor-pointer">
+                              <input
+                                type="checkbox"
+                                className="mt-0.5"
+                                checked={!!printer.external_camera_relays_printer}
+                                onChange={(e) => handleUpdatePrinterCamera(printer.id, { relaysPrinter: e.target.checked })}
+                              />
+                              <span>{t('settings.externalCameraRelays')}</span>
+                            </label>
                           </div>
                             )}
                           </div>

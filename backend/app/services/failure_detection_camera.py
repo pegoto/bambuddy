@@ -7,7 +7,7 @@ from backend.app.core.database import async_session
 from backend.app.models.printer import Printer
 from backend.app.services import camera_switch
 from backend.app.services.printer_manager import printer_manager
-from backend.app.utils.printer_cameras import CHAMBER, live_camera_for
+from backend.app.utils.printer_cameras import CHAMBER, live_camera_for, live_view_is_external
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +72,11 @@ async def capture_detection_frame(
         raise ValueError(f"Printer {printer_id} not found")
 
     if printer.external_camera_enabled and printer.external_camera_url:
+        relayed = not live_view_is_external(printer)
         if on_view:
-            on_view(EXTERNAL)
+            on_view(_check_live_camera(printer, printer_id) if relayed else EXTERNAL)
+        elif relayed:
+            _check_live_camera(printer, printer_id)
         # Same rule as the built-in branch below, which this used to skip:
         # an external camera is single-reader too, so polling while a viewer
         # is attached just fails (#2707).
@@ -89,12 +92,14 @@ async def capture_detection_frame(
                 printer_id,
             )
             return None
-        return await capture_external_frame(
+        shows_other_camera = camera_switch.watch_capture(printer_id, printer.ip_address)
+        frame = await capture_external_frame(
             printer.external_camera_url,
             printer.external_camera_type or "",
             timeout=timeout,
             snapshot_url=printer.external_camera_snapshot_url,
         )
+        return None if relayed and shows_other_camera() else frame
 
     # Built-in camera only: an external one is unaffected by the live-view switch.
     view = _check_live_camera(printer, printer_id)

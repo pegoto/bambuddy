@@ -269,11 +269,16 @@ export function requestCameraPopIn(
 
 /**
  * The printer's live view is an external camera: enabled and with a URL
- * (#3870). Then it has no Chamber / BirdsEye to switch or pick between. The
+ * (#3870), other than a relay of the printer's own. Then it has no Chamber /
+ * BirdsEye to switch or pick between. The
  * backend's switch endpoint applies the same rule.
  */
 export function hasExternalCamera(
-  printer?: { external_camera_enabled?: boolean | null; external_camera_url?: string | null } | null,
+  printer?: {
+    external_camera_enabled?: boolean | null;
+    external_camera_url?: string | null;
+    external_camera_relays_printer?: boolean | null;
+  } | null,
 ): boolean {
-  return !!(printer?.external_camera_enabled && printer.external_camera_url);
+  return !!(printer?.external_camera_enabled && printer.external_camera_url && !printer.external_camera_relays_printer);
 }

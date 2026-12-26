@@ -3539,6 +3539,7 @@ export default {
     cameraLightAddPrinter: 'Add printer',
     cameraLightRemovePrinter: 'Remove {{name}}',
     externalCameraAdd: 'Add external camera',
+    externalCameraRelays: "This feed is the printer's own camera, relayed. Allows switching between Chamber and BirdsEye.",
     externalCameraRemove: 'Remove the external camera from {{name}}',
     printerPickerSearch: 'Search printers',
     printerPickerNoMatch: 'No printer matches.',

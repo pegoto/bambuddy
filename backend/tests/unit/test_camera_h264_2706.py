@@ -238,3 +238,50 @@ async def test_a_live_view_switch_does_not_touch_an_external_picture(monkeypatch
             await asyncio.sleep(0)
             assert camera_h264.hub(1).outdated() is built_in
             await session.aclose()
+
+
+@pytest.mark.parametrize(
+    ("enabled", "relays", "external"), [(True, False, True), (True, True, False), (False, False, False)]
+)
+def test_a_relayed_feed_follows_the_live_view_switch(enabled, relays, external):
+    from types import SimpleNamespace
+
+    from backend.app.utils.printer_cameras import live_view_is_external
+
+    printer = SimpleNamespace(
+        external_camera_enabled=enabled, external_camera_url="rtsp://relay/h2d", external_camera_relays_printer=relays
+    )
+    assert live_view_is_external(printer) is external
+
+
+async def test_detection_waits_for_its_camera_on_a_relayed_feed(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from backend.app.services import external_camera, failure_detection_camera as detection
+
+    printer = SimpleNamespace(
+        external_camera_enabled=True,
+        external_camera_url="rtsp://relay/h2d",
+        external_camera_type="rtsp",
+        external_camera_snapshot_url=None,
+        external_camera_relays_printer=True,
+        detection_camera=None,
+        ip_address="192.0.2.1",
+    )
+    db = MagicMock(get=AsyncMock(return_value=printer))
+    session = MagicMock(__aenter__=AsyncMock(return_value=db), __aexit__=AsyncMock(return_value=False))
+    monkeypatch.setattr(external_camera, "capture_frame", AsyncMock(return_value=b"jpeg"))
+    monkeypatch.setattr("backend.app.api.routes.camera.live_frame_for_capture", lambda _id: (False, None))
+    live = {"camera": "birdseye"}
+    monkeypatch.setattr(detection, "live_camera_for", lambda _state: live["camera"])
+    views: list[str] = []
+
+    with pytest.raises(detection.CameraNotLiveError):
+        await detection.capture_detection_frame(1, session_factory=lambda: session, on_view=views.append)
+    live["camera"] = "chamber"
+    assert await detection.capture_detection_frame(1, session_factory=lambda: session, on_view=views.append) == b"jpeg"
+    printer.external_camera_relays_printer = False
+    live["camera"] = "birdseye"
+    assert await detection.capture_detection_frame(1, session_factory=lambda: session, on_view=views.append) == b"jpeg"
+    assert views == ["chamber", detection.EXTERNAL]

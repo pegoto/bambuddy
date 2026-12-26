@@ -6066,6 +6066,9 @@ async def _run_migrations(conn):
     # printer's light changes on upgrade. The backfill covers a table
     # create_all() already gave the column (the ALTER is then swallowed and
     # existing rows keep NULL).
+    await _safe_execute(
+        conn, "ALTER TABLE printers ADD COLUMN external_camera_relays_printer BOOLEAN NOT NULL DEFAULT FALSE"
+    )
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN camera_light_auto BOOLEAN DEFAULT FALSE")
     async with conn.begin_nested():
         await conn.execute(

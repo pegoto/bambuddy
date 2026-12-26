@@ -527,6 +527,7 @@ export interface Printer {
   camera_rotation: number;  // 0, 90, 180, 270 degrees
   detection_camera?: LiveviewCamera | null;  // the camera failure detection reads; null = chamber (#3870)
   detection_camera_at_print_start?: boolean;  // keep that camera live during prints: at start, and after a minute unwatched (#3870)
+  external_camera_relays_printer?: boolean;  // the external feed is the printer's own camera (#3870)
   camera_light_auto: boolean;  // picked for the chamber light when camera_light_mode is 'selected' (#1655)
   plate_capacity: number | null;  // plates the plate changer holds; null = no counting (#3575)
   plate_changer_show_count: boolean;  // show the plate count on the printer card (#3575)
@@ -1063,6 +1064,7 @@ export interface PrinterCreate {
   camera_rotation?: number;
   detection_camera?: LiveviewCamera | null;
   detection_camera_at_print_start?: boolean;
+  external_camera_relays_printer?: boolean;
   camera_light_auto?: boolean;
   plate_capacity?: number | null;
   plates_remaining?: number | null;

@@ -143,6 +143,7 @@ class PrinterBase(BaseModel):
     external_camera_enabled: bool = False
     external_camera_snapshot_url: str | None = None  # Optional single-frame override; #1177
     camera_rotation: int = 0  # 0, 90, 180, 270 degrees
+    external_camera_relays_printer: bool = False  # the feed follows the live-view switch (#3870)
     camera_light_auto: bool = False  # #1655, used when camera_light_mode is "selected"
     detection_camera: Literal["chamber", "birdseye"] | None = None  # #3870, None = chamber
     detection_camera_at_print_start: bool = False  # #3870, keep it live during prints
@@ -201,6 +202,7 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     external_camera_snapshot_url: str | None = None  # #1177
     camera_rotation: int | None = None  # 0, 90, 180, 270 degrees
     camera_light_auto: bool | None = None  # #1655
+    external_camera_relays_printer: bool | None = None  # #3870
     detection_camera: Literal["chamber", "birdseye"] | None = None  # #3870
     detection_camera_at_print_start: bool | None = None  # #3870
     # Plate changer capacity (#3575); null capacity turns counting off. The count
@@ -246,6 +248,7 @@ class PrinterResponse(PrinterBase):
     external_camera_snapshot_url: str | None = None  # #1177
     camera_rotation: int = 0  # 0, 90, 180, 270 degrees
     camera_light_auto: bool = False  # #1655
+    external_camera_relays_printer: bool = False  # #3870
     detection_camera: Literal["chamber", "birdseye"] | None = None  # #3870
     detection_camera_at_print_start: bool = False  # #3870
     plate_detection_enabled: bool = False

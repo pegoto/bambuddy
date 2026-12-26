@@ -27,7 +27,7 @@ from backend.app.services import camera_switch
 from backend.app.services.camera_fanout import get_subscriber_count
 from backend.app.services.printer_manager import printer_manager
 from backend.app.utils.print_jobs import is_internal_printer_job
-from backend.app.utils.printer_cameras import CHAMBER, camera_id, live_camera_for
+from backend.app.utils.printer_cameras import CHAMBER, camera_id, live_camera_for, live_view_is_external
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +170,7 @@ class DetectionCameraKeeper:
             if (
                 printer.detection_camera_at_print_start is not True
                 # The live view's rule for an external camera, as at print start
-                or (printer.external_camera_enabled and printer.external_camera_url)
+                or live_view_is_external(printer)
                 or not watches(printer_id)
                 or live == wanted
             ):

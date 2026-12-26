@@ -56,6 +56,9 @@ class Printer(Base):
     # Picked for the chamber light while the camera is in use (#1655). Only
     # counts when the app setting camera_light_mode is "selected".
     camera_light_auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The external feed is this printer's own camera, relayed (go2rtc, MediaMTX):
+    # it follows the live-view switch (#3870).
+    external_camera_relays_printer: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # The camera AI failure detection reads on a printer with two (#3870):
     # "chamber" (also None) or "birdseye". Detection never switches to it; only
     # the opt-in below does.

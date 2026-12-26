@@ -22,6 +22,7 @@ export interface CameraWallPrinter {
   camera_rotation?: number;
   // Not in the kiosk feed. An external camera has no Chamber / BirdsEye (#3870).
   external_camera_enabled?: boolean;
+  external_camera_relays_printer?: boolean;
   external_camera_url?: string | null;
 }
 
