@@ -109,3 +109,28 @@ async def test_filament_demand(async_client, db_session, job_file, printer_facto
     await db_session.commit()
     [line] = (await async_client.get(url)).json()
     assert (line["match"], line["have_grams"], line["short_grams"], line["spools"]) == ("exact", 1000, 0, 1)
+
+
+async def test_plate_objects_and_pictures(async_client, job_file):
+    base = f"/api/v1/library/files/{job_file.id}"
+    with zipfile.ZipFile(job_file.file_path, "a") as zf:
+        zf.writestr("Metadata/pick_1.png", b"PICK")
+        zf.writestr("Metadata/plate_1.png", b"PLATE")
+    body = (await async_client.get(f"{base}/plate-objects/1")).json()
+    assert body == {
+        "objects": [{"id": 11, "name": "A"}, {"id": 12, "name": "B"}],
+        "has_top": False,
+        "has_pick": True,
+    }
+    assert (await async_client.get(f"{base}/plate-thumbnail/1")).content == b"PLATE"
+    assert (await async_client.get(f"{base}/plate-thumbnail/1?view=pick")).content == b"PICK"
+    assert (await async_client.get(f"{base}/plate-thumbnail/1?view=top")).status_code == 404
+    assert (await async_client.get(f"{base}/plate-thumbnail/1?view=../x")).status_code == 422
+
+
+async def test_h264_is_refused_where_there_is_none(async_client, printer_factory):
+    a1 = await printer_factory(model="A1 Mini")
+    assert (await async_client.get(f"/api/v1/printers/{a1.id}/camera/h264")).status_code == 404
+    h2d = await printer_factory(model="H2D", external_camera_enabled=False)
+    await async_client.put("/api/v1/settings/", json={"camera_h264": False})
+    assert (await async_client.get(f"/api/v1/printers/{h2d.id}/camera/h264")).status_code == 404

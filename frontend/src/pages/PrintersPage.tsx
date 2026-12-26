@@ -197,6 +197,7 @@ import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 import { api, discoveryApi, firmwareApi, withMediaToken, ApiError } from '../api/client';
 import { formatDateOnly, formatDateTime, formatETA, formatDuration, formatDurationFromHours, parseUTCDate } from '../utils/date';
 import type { LiveviewCamera, Printer, PrinterCreate, PrinterStatus, PandaBreathCommand, PandaBreathMode, PandaBreathState, AMSUnit, AMSTray, DiscoveredPrinter, FirmwareUpdateInfo, FirmwareUploadStatus, LinkedSpoolInfo, SpoolAssignment, HMSError, InventorySpool, SmartPlug, PrinterDiagnosticResult } from '../api/client';
+import { PrinterCapabilities } from '../components/CapabilityTags';
 import { InstalledPlateSelector } from '../components/InstalledPlateSelector';
 import { Card, CardContent } from '../components/Card';
 import { Button } from '../components/Button';
@@ -4977,6 +4978,7 @@ function PrinterCard({
                 </p>
                 {/* Installed build plate (#1306) — renders nothing unless tracking is on */}
                 <InstalledPlateSelector printer={printer} />
+                {viewMode === 'expanded' && <PrinterCapabilities printer={printer} />}
               </div>
             </div>
           </div>

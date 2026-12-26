@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from html import escape as html_escape
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -57,6 +58,7 @@ from backend.app.services.bambu_ftp import ftps_handshake_blocked, list_files_re
 from backend.app.services.design_settings import overrides_from_config
 from backend.app.services.filament_requirements import annotate_rack_groups
 from backend.app.services.filament_setting_overrides import file_filament_setting_overrides
+from backend.app.services.plate_objects import plate_objects, plate_view
 from backend.app.services.print_confirmation import (
     is_one_tap_request,
     is_unattended_fetch,
@@ -5467,10 +5469,34 @@ async def get_archive_plates(
     }
 
 
+@router.get("/{archive_id}/plate-objects/{plate_index}")
+async def get_plate_objects(
+    archive_id: int,
+    plate_index: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.ARCHIVES_READ_ALL,
+            Permission.ARCHIVES_READ_OWN,
+        )
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """The objects on a plate, to leave some out when printing it (#3670)."""
+    user, can_read_all = auth_result
+    service = ArchiveService(db)
+    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
+    file_path = settings.base_dir / archive.file_path
+    if not file_path.is_file():
+        raise HTTPException(404, "Archive file not found")
+    return await asyncio.to_thread(plate_objects, file_path, plate_index)
+
+
 @router.get("/{archive_id}/plate-thumbnail/{plate_index}")
 async def get_plate_thumbnail(
     archive_id: int,
     plate_index: int,
+    view: Literal["plate", "top", "pick"] = "plate",
     db: AsyncSession = Depends(get_db, scope="function"),
     auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
         require_media_token_ownership(
@@ -5493,14 +5519,9 @@ async def get_plate_thumbnail(
     if not file_path.is_file():
         raise HTTPException(404, "Archive file not found")
 
-    try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            thumb_path = f"Metadata/plate_{plate_index}.png"
-            if thumb_path in zf.namelist():
-                data = zf.read(thumb_path)
-                return Response(content=data, media_type="image/png")
-    except Exception:
-        pass  # Fall through to 404 if archive is unreadable or thumbnail missing
+    data = await asyncio.to_thread(plate_view, file_path, plate_index, view)
+    if data is not None:
+        return Response(content=data, media_type="image/png")
 
     raise HTTPException(404, f"Thumbnail for plate {plate_index} not found")
 

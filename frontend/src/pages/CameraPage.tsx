@@ -11,6 +11,8 @@ import { ChamberLight } from '../components/icons/ChamberLight';
 import { SkipObjectsModal, SkipObjectsIcon } from '../components/SkipObjectsModal';
 import { CameraDiagnoseModal } from '../components/CameraDiagnoseModal';
 import { CameraSwitch, CameraSwitchingOverlay, LiveCameraLabel } from '../components/CameraSwitch';
+import { LiveVideo } from '../components/LiveVideo';
+import { useLiveVideo } from '../hooks/useLiveVideo';
 import { useCameraSwitching } from '../hooks/useLiveviewCamera';
 import { useIsMobile } from '../hooks/useIsMobile';
 import { useStreamImgRef } from '../hooks/useStreamImgRef';
@@ -89,6 +91,7 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
   // Every img the page drops (re-keyed by a reconnect or mode switch, left)
   // has its stream closed.
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   // On its stream and its /camera/stop: the stop ends this page's stream only.
   const viewerId = useCameraViewerId();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -412,10 +415,9 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     }
 
     // Auto-resize window to fit video content (only if no saved preference)
-    if (imgRef.current && !localStorage.getItem('cameraWindowState')) {
-      const img = imgRef.current;
-      const videoWidth = img.naturalWidth;
-      const videoHeight = img.naturalHeight;
+    if ((imgRef.current || videoRef.current) && !localStorage.getItem('cameraWindowState')) {
+      const videoWidth = videoRef.current?.videoWidth ?? imgRef.current?.naturalWidth ?? 0;
+      const videoHeight = videoRef.current?.videoHeight ?? imgRef.current?.naturalHeight ?? 0;
 
       if (videoWidth > 0 && videoHeight > 0) {
         // Add space for header bar (~45px) and some padding
@@ -717,6 +719,10 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
       : appendToken(`/api/v1/printers/${id}/camera/snapshot?t=${imageKey}`);
   // The img gets its src from here, at commit, never from a prop (#3431).
   const attachImg = useStreamImgRef(imgRef, currentUrl);
+  // The camera's own H.264 where it and the browser can (#2706), else the img.
+  const { useVideo, fallBack } = useLiveVideo(id, streamMode === 'stream' && !externalCamera);
+  const showVideo = useVideo && !!currentUrl;
+  const h264Url = appendToken(`/api/v1/printers/${id}/camera/h264?viewer=${viewerId}`);
   // The img's and the camera label's (#3870), which follows the picture.
   const imgTransform = `scale(${zoomLevel}) translate(${panOffset.x / zoomLevel}px, ${panOffset.y / zoomLevel}px) rotate(${printer?.camera_rotation || 0}deg)`;
 
@@ -960,30 +966,52 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
               <p className="text-white text-center p-4">{t('printers.permission.noCameraOwn')}</p>
             </div>
           )}
-          <img
-            ref={attachImg}
-            key={imageKey}
-            alt={t('camera.cameraStream')}
-            className="max-w-full max-h-full object-contain select-none"
-            style={{
-              transform: imgTransform,
-              ...(sideways
-                ? videoArea
-                  ? { maxWidth: videoArea.height, maxHeight: videoArea.width }
-                  : { maxWidth: '100vh', maxHeight: '100vw' }
-                : {}),
-              cursor: zoomLevel > 1 ? (isPanning ? 'grabbing' : 'grab') : 'default',
-            }}
-            onError={currentUrl ? handleStreamError : undefined}
-            onLoad={currentUrl ? handleStreamLoad : undefined}
-            onMouseDown={handleImageMouseDown}
-            draggable={false}
-          />
+          {showVideo && currentUrl ? (
+            <LiveVideo
+              key={`h264-${imageKey}`}
+              videoRef={videoRef}
+              url={h264Url}
+              label={t('camera.cameraStream')}
+              className="max-w-full max-h-full object-contain select-none"
+              style={{
+                transform: imgTransform,
+                ...(sideways
+                  ? videoArea
+                    ? { maxWidth: videoArea.height, maxHeight: videoArea.width }
+                    : { maxWidth: '100vh', maxHeight: '100vw' }
+                  : {}),
+                cursor: zoomLevel > 1 ? (isPanning ? 'grabbing' : 'grab') : 'default',
+              }}
+              onFrame={handleStreamLoad}
+              onFallback={fallBack}
+              onMouseDown={handleImageMouseDown}
+            />
+          ) : (
+            <img
+              ref={attachImg}
+              key={imageKey}
+              alt={t('camera.cameraStream')}
+              className="max-w-full max-h-full object-contain select-none"
+              style={{
+                transform: imgTransform,
+                ...(sideways
+                  ? videoArea
+                    ? { maxWidth: videoArea.height, maxHeight: videoArea.width }
+                    : { maxWidth: '100vh', maxHeight: '100vw' }
+                  : {}),
+                cursor: zoomLevel > 1 ? (isPanning ? 'grabbing' : 'grab') : 'default',
+              }}
+              onError={currentUrl ? handleStreamError : undefined}
+              onLoad={currentUrl ? handleStreamLoad : undefined}
+              onMouseDown={handleImageMouseDown}
+              draggable={false}
+            />
+          )}
           {/* After the img, which its transform would otherwise paint over (#3870). */}
           <LiveCameraLabel
             status={status}
             externalCamera={externalCamera}
-            anchorRef={imgRef}
+            anchorRef={showVideo ? videoRef : imgRef}
             anchorTransform={imgTransform}
             switchPrinterId={compactSwitch ? id : undefined}
           />

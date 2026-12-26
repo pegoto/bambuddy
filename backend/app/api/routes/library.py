@@ -17,6 +17,7 @@ from collections.abc import Awaitable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse as FastAPIFileResponse
@@ -122,6 +123,7 @@ from backend.app.services.library_folder_access import (
     visible_folder_ids,
 )
 from backend.app.services.pdf_thumbnail import generate_pdf_thumbnail
+from backend.app.services.plate_objects import plate_objects, plate_view
 from backend.app.services.plate_thumbnail import inject_plate_thumbnails_if_missing
 from backend.app.services.print_confirmation import confirm_outcome_for_new_queue_item
 from backend.app.services.print_defaults import default_print_options
@@ -3963,10 +3965,33 @@ async def get_library_file_plates(
     }
 
 
+@router.get("/files/{file_id}/plate-objects/{plate_index}")
+async def get_library_file_plate_objects(
+    file_id: int,
+    plate_index: int,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.LIBRARY_READ_ALL,
+            Permission.LIBRARY_READ_OWN,
+        )
+    ),
+):
+    """The objects on a plate, to leave some out when printing it (#3670)."""
+    user, can_read_all = auth_result
+    result = await db.execute(LibraryFile.active().where(LibraryFile.id == file_id))
+    lib_file = _ensure_library_file_visible(result.scalar_one_or_none(), user, can_read_all)
+    file_path = Path(app_settings.base_dir) / lib_file.file_path
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    return await asyncio.to_thread(plate_objects, file_path, plate_index)
+
+
 @router.get("/files/{file_id}/plate-thumbnail/{plate_index}")
 async def get_library_file_plate_thumbnail(
     file_id: int,
     plate_index: int,
+    view: Literal["plate", "top", "pick"] = "plate",
     db: AsyncSession = Depends(get_db, scope="function"),
     auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
         require_media_token_ownership(
@@ -3989,14 +4014,9 @@ async def get_library_file_plate_thumbnail(
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found on disk")
 
-    try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            thumb_path = f"Metadata/plate_{plate_index}.png"
-            if thumb_path in zf.namelist():
-                data = zf.read(thumb_path)
-                return Response(content=data, media_type="image/png")
-    except Exception:
-        pass  # Archive unreadable or thumbnail missing; fall through to 404
+    data = await asyncio.to_thread(plate_view, file_path, plate_index, view)
+    if data is not None:
+        return Response(content=data, media_type="image/png")
 
     raise HTTPException(status_code=404, detail=f"Thumbnail for plate {plate_index} not found")
 

@@ -3,7 +3,7 @@ import { isSlicedLibraryFile } from '../../utils/libraryFiles';
 import { AlertCircle, AlertTriangle, Eraser, Layers, Loader2, Pencil, Printer, ThumbsUp, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { CostCenterSummary, PrintQueueItemCreate, PrintQueueItemUpdate, SlotMaterial, UiSettings } from '../../api/client';
+import type { BackupPlan, CostCenterSummary, PrintQueueItemCreate, PrintQueueItemUpdate, SlotMaterial, UiSettings } from '../../api/client';
 import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { Card, CardContent } from '../Card';
@@ -47,6 +47,10 @@ import {
   type MultiFileMode,
 } from './multiFile';
 import { fileHasQueuedPair, queueSeparateJobs, runAsapTail } from './separateJobs';
+import { BackupSpools } from './BackupSpools';
+import { SkipObjectsPicker } from './SkipObjectsPicker';
+import { CapabilityPicker } from '../CapabilityTags';
+import { knownCapabilities } from '../../utils/capabilities';
 import { CostCenterSelect } from './CostCenterSelect';
 import type {
   AssignmentMode,
@@ -389,6 +393,16 @@ export function PrintModal({
     return 'type';
   });
   const [plateChoice, setPlateChoice] = useState<string>(initialPlateChoice);
+
+  // Capabilities (#1306), objects left out (#3670) and backup spools (#4095).
+  const editedItem = mode === 'edit-queue-item' ? queueItem : undefined;
+  const [requiredCapabilities, setRequiredCapabilities] = useState<string[]>(editedItem?.required_capabilities ?? []);
+  const [backupPlan, setBackupPlan] = useState<BackupPlan | null>(editedItem?.backup_plan ?? null);
+  // Object ids belong to one plate: a pick for another plate does not count.
+  const [skipPick, setSkipPick] = useState<{ plate: number | null; ids: number[] }>({
+    plate: editedItem?.plate_id ?? null,
+    ids: editedItem?.skip_objects ?? [],
+  });
 
   const [selectedCostCenterId, setSelectedCostCenterId] = useState<number | null>(() =>
     mode === 'edit-queue-item' ? queueItem?.cost_center_id ?? null : resumedSettings?.costCenterId ?? null
@@ -1388,6 +1402,29 @@ export function PrintModal({
       : { required_plate_pattern: null };
   };
 
+  // One file on one plate, like the build plate requirement above.
+  const singleJob = !isMultiFile && !hasEditingVariants && !isMultiPlateSelection;
+  const skippedObjects = singleJob && skipPick.plate === selectedPlate ? skipPick.ids : [];
+  const knownTags = knownCapabilities(printers);
+  const singlePrinterJob = assignmentMode === 'printer' && selectedPrinters.length === 1;
+  const jobExtras = (
+    { asNew }: { asNew: boolean },
+  ): Pick<PrintQueueItemCreate, 'required_capabilities' | 'skip_objects' | 'backup_plan'> => {
+    const wanted = {
+      required_capabilities: isMultiFile || requiredCapabilities.length === 0 ? null : requiredCapabilities,
+      skip_objects: skippedObjects.length > 0 ? skippedObjects : null,
+      // Picked slots are one printer's.
+      backup_plan: isMultiFile || (backupPlan?.mode === 'slots' && !singlePrinterJob) ? null : backupPlan,
+    };
+    // Send what is set on a new job, and what changed on an edited one.
+    const before = asNew ? undefined : editedItem;
+    return Object.fromEntries(
+      (Object.keys(wanted) as (keyof typeof wanted)[])
+        .filter((key) => JSON.stringify(wanted[key]) !== JSON.stringify(before?.[key] ?? null))
+        .map((key) => [key, wanted[key]]),
+    );
+  };
+
   const filamentWarningMessage = useMemo(() => {
     if (!filamentWarningItems || filamentWarningItems.length === 0) return '';
     const lines = filamentWarningItems.map((item) =>
@@ -2326,6 +2363,7 @@ export function PrintModal({
       batch_id: autoBatchId ?? undefined,
       cleanup_library_after_dispatch: cleanupAfterDispatch,
       ...plateConstraint({ asNew: true }),
+      ...jobExtras({ asNew: true }),
       };
     };
 
@@ -2343,6 +2381,7 @@ export function PrintModal({
             const updateData: PrintQueueItemUpdate = {
               printer_id: null,
               ...plateConstraint({ asNew: false }),
+              ...jobExtras({ asNew: false }),
               target_model: targetModel,
               extra_target_models: extraModels,
               target_location: targetLocation,
@@ -2406,6 +2445,7 @@ export function PrintModal({
               const updateData: PrintQueueItemUpdate = {
                 printer_id: printerId,
                 ...plateConstraint({ asNew: false }),
+                ...jobExtras({ asNew: false }),
                 target_model: null,
                 target_location: null,
                 // null, not undefined: omitting the field left a model job's
@@ -3224,6 +3264,29 @@ export function PrintModal({
                 />
               );
             })}
+
+            {singleJob && (archiveId != null || libraryFileId != null) && (plateTarget?.index ?? selectedPlate) != null && (
+              <SkipObjectsPicker
+                key={selectedPlate}
+                source={isLibraryFile ? { kind: 'library', id: libraryFileId! } : { kind: 'archives', id: archiveId! }}
+                plateId={(plateTarget?.index ?? selectedPlate)!}
+                skipped={skippedObjects}
+                onChange={(ids) => setSkipPick({ plate: selectedPlate, ids })}
+              />
+            )}
+
+            {!isMultiFile && (
+              <BackupSpools
+                plan={backupPlan}
+                onChange={setBackupPlan}
+                status={singlePrinterJob ? printerStatus : undefined}
+                usedTrays={singlePrinterJob && !isMultiPlateSelection ? amsMapping ?? [] : []}
+              />
+            )}
+
+            {!isMultiFile && (
+              <CapabilityPicker known={knownTags} value={requiredCapabilities} onChange={setRequiredCapabilities} />
+            )}
 
             {/* Print options */}
             {(mode === 'create' || effectivePrinterCount > 0 || (assignmentMode === 'model' && targetModel)) && (

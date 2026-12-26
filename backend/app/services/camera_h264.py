@@ -15,8 +15,11 @@ import contextlib
 import logging
 import os
 import sys
+import time
 from collections import Counter, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+
+from backend.app.services import camera_switch
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +123,8 @@ class H264Hub:
         self._viewers: set[_Viewer] = set()
         self._init: bytes | None = None
         self._backlog: list[bytes] = []
+        # Whether the running session still shows the camera before a switch.
+        self.outdated: Callable[[], bool] = lambda: False
 
     @property
     def watched(self) -> bool:
@@ -162,6 +167,8 @@ class H264Hub:
     @contextlib.contextmanager
     def viewer(self) -> Iterator[_Viewer]:
         viewer = _Viewer()
+        if self.outdated():
+            self.reset()
         if self._init is not None:
             viewer.put(self._init)
             if self._backlog:
@@ -202,6 +209,7 @@ class Session:
         self._printer_id = printer_id
         self.h264 = SUPPORTED and printer_id is not None and printer_id in _hubs and _hubs[printer_id].watched
         self.keyframes_only = self.h264 and not _mjpeg_viewers[printer_id]
+        self._started = time.monotonic()
         self._read_fd: int | None = None
         self._write_fd: int | None = None
         self._task: asyncio.Task | None = None
@@ -249,6 +257,7 @@ class Session:
     async def _pump(self, pipe) -> None:
         feed = hub(self._printer_id)
         feed.reset()
+        feed.outdated = lambda: camera_switch.is_stale(self._printer_id, self._started)
         reader = asyncio.StreamReader()
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(reader), pipe
@@ -256,7 +265,8 @@ class Session:
         splitter: Mp4Splitter | None = Mp4Splitter()
         try:
             while data := await reader.read(65536):
-                if splitter is None:
+                # The picture of the camera before a switch (#3870).
+                if splitter is None or feed.outdated():
                     continue
                 try:
                     for kind, segment in splitter.feed(data):
@@ -266,6 +276,8 @@ class Session:
                     splitter = None
         finally:
             transport.close()
+            # Its last picture is no start for whoever joins next.
+            feed.reset()
 
     async def aclose(self) -> None:
         self._close_write()

@@ -1453,6 +1453,7 @@ export function SettingsPage() {
       baseline.ha_url !== localSettings.ha_url ||
       secretChanged('ha_token') ||
       Number(baseline.library_disk_warning_gb ?? 5) !== Number(localSettings.library_disk_warning_gb ?? 5) ||
+      (baseline.camera_h264 ?? true) !== (localSettings.camera_h264 ?? true) ||
       (baseline.camera_light_mode ?? 'off') !== (localSettings.camera_light_mode ?? 'off') ||
       Number(baseline.camera_light_delay ?? 2) !== Number(localSettings.camera_light_delay ?? 2) ||
       (baseline.preferred_slicer ?? 'bambu_studio') !== (localSettings.preferred_slicer ?? 'bambu_studio') ||
@@ -1607,6 +1608,7 @@ export function SettingsPage() {
         ha_url: localSettings.ha_url,
         ha_token: localSettings.ha_token,
         library_disk_warning_gb: localSettings.library_disk_warning_gb,
+        camera_h264: localSettings.camera_h264,
         camera_light_mode: localSettings.camera_light_mode,
         camera_light_delay: localSettings.camera_light_delay,
         preferred_slicer: localSettings.preferred_slicer,
@@ -4798,6 +4800,20 @@ export function SettingsPage() {
                     camera button on each printer card, where the choice is made
                     per stream instead of once for the whole install. The stored
                     setting stays as the default a fresh browser starts from. */}
+
+                {/* The camera's own H.264 (#2706) */}
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <span>
+                    <span className="block text-sm font-medium text-white">{t('settings.cameraH264')}</span>
+                    <span className="block text-xs text-bambu-gray">{t('settings.cameraH264Hint')}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="mt-1 accent-bambu-green"
+                    checked={localSettings.camera_h264 ?? true}
+                    onChange={(e) => updateSetting('camera_h264', e.target.checked)}
+                  />
+                </label>
 
                 {/* Chamber light for the camera (#1655): one setting for the whole
                     install, with a printer list only for "Selected printers".

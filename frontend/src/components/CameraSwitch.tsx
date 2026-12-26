@@ -155,7 +155,7 @@ interface LiveCameraLabelProps {
   className?: string;
   // The picture, where it does not fill the video area: the label goes on its
   // corner, not on the black around it.
-  anchorRef?: RefObject<HTMLImageElement | null>;
+  anchorRef?: RefObject<HTMLElement | null>;
   // The picture's CSS transform (zoom, pan, rotation): it moves the picture
   // without resizing anything an observer sees.
   anchorTransform?: string;
@@ -176,7 +176,7 @@ const LABEL_INSET = 8;
  * the transform changes.
  */
 function usePictureCorner(
-  anchorRef: RefObject<HTMLImageElement | null> | undefined,
+  anchorRef: RefObject<HTMLElement | null> | undefined,
   transform: string | undefined,
   shown: boolean,
 ) {
@@ -204,11 +204,13 @@ function usePictureCorner(
     measure();
     // load does not bubble: caught on the way down instead.
     area.addEventListener('load', measure, true);
+    area.addEventListener('loadeddata', measure, true);
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     observer?.observe(area);
     if (anchorRef.current) observer?.observe(anchorRef.current);
     return () => {
       area.removeEventListener('load', measure, true);
+      area.removeEventListener('loadeddata', measure, true);
       observer?.disconnect();
     };
   }, [anchorRef, transform, shown]);

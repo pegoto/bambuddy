@@ -96,6 +96,8 @@ import { QueueTodoList } from '../components/QueueTodoList';
 import { useQueueTodo } from '../hooks/useQueueTodo';
 import { useStartQueueItem } from '../hooks/useStartQueueItem';
 import { useAuth } from '../contexts/AuthContext';
+import { QueueFilamentDemand } from '../components/QueueFilamentDemand';
+import { SkipObjectsIcon } from '../components/SkipObjectsModal';
 import { QueueStatsBar } from '../components/QueueStatsBar';
 import { CompactHistoryRow } from '../components/CompactHistoryRow';
 import { ColorSubstitutionNotes } from '../components/ColorSubstitutionNotes';
@@ -1112,6 +1114,18 @@ function SortableQueueItem({
                 </span>
               );
             })()}
+            {(item.required_capabilities?.length ?? 0) > 0 && (
+              <span className="flex items-center gap-1.5" title={t('queue.needsCapabilities', { tags: item.required_capabilities!.join(', ') })}>
+                <Tag className="w-3.5 h-3.5" />
+                <span className="truncate max-w-[200px]">{item.required_capabilities!.join(', ')}</span>
+              </span>
+            )}
+            {(item.skip_objects?.length ?? 0) > 0 && (
+              <span className="flex items-center gap-1.5">
+                <SkipObjectsIcon className="w-3.5 h-3.5" />
+                {t('queue.skipsObjects', { count: item.skip_objects!.length })}
+              </span>
+            )}
             {item.created_by_username && (
               <span className="hidden sm:flex items-center gap-1.5" title={t('queue.addedBy', { name: item.created_by_username })}>
                 <User className="w-3.5 h-3.5" />
@@ -3078,6 +3092,7 @@ export function QueuePage() {
         historyCount={historyTotal}
         t={t}
       />}
+      {activeTab !== 'pipelines' && activeTab !== 'batches' && activeTab !== 'todo' && activeTab !== 'history' && <QueueFilamentDemand />}
 
       {/* #1818: Resume-after-failure banner. One row per printer whose queue
           is gated by a prior failed/aborted print. Visible regardless of

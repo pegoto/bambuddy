@@ -218,6 +218,7 @@ _BOOL_SETTING_KEYS = frozenset(
         "queue_drying_enabled",
         "queue_drying_block",
         "build_plate_tracking_enabled",
+        "camera_h264",
         "ambient_drying_enabled",
         "print_drying_enabled",
         "require_plate_clear",

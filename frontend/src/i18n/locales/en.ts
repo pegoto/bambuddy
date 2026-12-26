@@ -257,6 +257,13 @@ export default {
 
   // Printers page
   printers: {
+    capabilities: {
+      add: 'Add capability',
+      placeholder: 'e.g. Hardened nozzle',
+      hint: 'What this printer can do. Jobs that need it only go to printers that have it.',
+      remove: 'Remove {{tag}}',
+      saveFailed: 'Could not save the capabilities',
+    },
     buildPlate: {
       label: 'Installed build plate',
       swap: 'Change the installed build plate',
@@ -1739,6 +1746,20 @@ export default {
 
   // Queue page
   queue: {
+    demand: {
+      title: 'Filament for this queue',
+      summary: '{{count}} filaments, all in stock',
+      short: '{{count}} running short',
+      filament: 'Filament',
+      needed: 'Needed',
+      have: 'In stock',
+      missing: 'Missing',
+      jobs: '×{{count}}',
+      colorMatch: 'Same material and colour, but another make',
+      note: 'All waiting and running jobs together. It does not look at which printer a spool is in.',
+    },
+    needsCapabilities: 'Needs a printer with: {{tags}}',
+    skipsObjects: '{{count}} objects skipped',
     title: 'Print Queue',
     subtitle: 'Schedule and manage your print jobs',
     waiting: {
@@ -3504,6 +3525,8 @@ export default {
     cameraSnapshotUrlPlaceholder: 'http://192.168.1.61:1984/api/frame.jpeg?src=printer',
     cameraSnapshotUrlHelp: 'Single-frame URL used for notification thumbnails, finish photos, layer-timelapse frames, and plate detection. Timelapse and plate detection each require their own per-printer toggle — this URL is just the image source they pull from when active. Leave blank to capture from the live stream above. Useful for go2rtc (/api/frame.jpeg) and IP cameras with a dedicated snapshot endpoint.',
     cameraRotation: 'Rotation',
+    cameraH264: 'Smooth camera video (H.264)',
+    cameraH264Hint: "Shows the camera's own video at full frame rate with far less data. Cameras and browsers that can't do it keep the picture stream.",
     cameraLight: 'Turn on chamber light for camera',
     cameraLightHint: 'Turns the light on while someone watches the camera and for automatic snapshots such as notification photos, finish photos and Home Assistant pictures. Turns it off again afterwards, but only if Bambuddy turned it on.',
     cameraLightDelay: 'Wait before snapshot',
@@ -6834,6 +6857,29 @@ export default {
   // Print modal
   printModal: {
     removeAfterStart: 'Remove from File Manager once it has started printing (the archive keeps a copy)',
+    skipObjects: {
+      title: 'Skip objects',
+      count: '{{count}} of {{total}} left out',
+      hint: 'Tap the objects that should not be printed.',
+      plate: 'Plate, tap an object to skip it',
+    },
+    backup: {
+      label: 'When a spool runs out',
+      printer: "Use the printer's own setting",
+      material: 'Switch to any loaded spool of the same material',
+      slots: 'Switch to the spools I pick',
+      pause: 'Pause the print',
+      off: 'Filament backup is off on this printer: the print pauses.',
+      groups: 'Backups on this printer now: {{groups}}',
+      exactOnly: 'Only a slot with the same filament and colour takes over. No loaded spools match each other now.',
+      borrowHint:
+        "The backup slots get the main spool's settings for this print and their own back afterwards. The colour can change mid-print. Bambu spools with a tag only count when they already match.",
+      after: 'After {{slot}} ({{type}}):',
+      none: 'no other spool of this material loaded',
+    },
+    capabilities: {
+      label: 'The printer must have',
+    },
     buildPlate: {
       label: 'Build plate',
       anyOfType: 'Any {{type}}',

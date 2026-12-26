@@ -14,6 +14,8 @@ import { useStreamImgRef } from '../hooks/useStreamImgRef';
 import { useFrozenFrame } from '../hooks/useFrozenFrame';
 import { useCameraViewerId } from '../hooks/useCameraViewerId';
 import { isSideways, useSidewaysBox } from '../hooks/useSidewaysBox';
+import { LiveVideo } from './LiveVideo';
+import { useLiveVideo } from '../hooks/useLiveVideo';
 import { useCameraSwitching } from '../hooks/useLiveviewCamera';
 import { CameraSwitchingOverlay, LiveCameraLabel } from './CameraSwitch';
 
@@ -319,6 +321,9 @@ export function CameraTile({
     `/api/v1/printers/${printerId}/camera/snapshot?t=${bust}`,
   );
   // The img gets its src from here, at commit, never from a prop (#3431).
+  // The camera's own H.264 where it and the browser can (#2706), else the img.
+  const { useVideo, fallBack } = useLiveVideo(printerId, mode === 'live' && !externalCamera);
+  const showVideo = useVideo && !reopening;
   const attachImg = useStreamImgRef(imgRef, reopening ? undefined : mode === 'live' ? liveUrl : snapshotUrl);
 
   // A kiosk wall passes no onClick — there is no pointer at a TV, and the page
@@ -387,45 +392,62 @@ export function CameraTile({
         </div>
       ) : (
         <>
-        <img
-          ref={attachImg}
-          key={`${mode}-${bust}`}
-          alt={printerName}
-          draggable={false}
-          loading="lazy"
-          className={`h-full w-full select-none object-contain ${snapshotBroken ? 'opacity-0' : ''}`}
-          style={imgStyle}
-          onLoad={() => {
-            frameShown();
-            clearFirstFrameTimer();
-            releaseFrozen();
-            renewalRef.current = 'none';
-            snapshotRetriedRef.current = false;
-            switchRetriesRef.current = 0;
-            setSnapshotBroken(false);
-          }}
-          onError={(e) => {
-            // An img with an empty or missing src is closed, not failed.
-            if (!e.currentTarget.getAttribute('src')) return;
-            if (mode === 'snapshot' && switchRetriesRef.current > 0) {
-              // The camera is restarting after a switch: again shortly.
-              switchRetriesRef.current -= 1;
-              setSnapshotBroken(true);
-              if (switchRetryTimerRef.current !== null) clearTimeout(switchRetryTimerRef.current);
-              switchRetryTimerRef.current = setTimeout(() => {
-                switchRetryTimerRef.current = null;
-                setBust((b) => b + 1);
-              }, SWITCH_SNAPSHOT_RETRY_MS);
-              return;
-            }
-            if (mode === 'snapshot' && !snapshotRetriedRef.current) {
-              snapshotRetriedRef.current = true;
-              setSnapshotBroken(true);
-              return;
-            }
-            streamFailed();
-          }}
-        />
+        {showVideo ? (
+          <LiveVideo
+            key={bust}
+            url={withStreamToken(`/api/v1/printers/${printerId}/camera/h264?viewer=${viewerId}`)}
+            label={printerName}
+            className="h-full w-full select-none object-contain"
+            style={imgStyle}
+            onFrame={() => {
+              frameShown();
+              clearFirstFrameTimer();
+              releaseFrozen();
+              renewalRef.current = 'none';
+            }}
+            onFallback={fallBack}
+          />
+        ) : (
+          <img
+            ref={attachImg}
+            key={`${mode}-${bust}`}
+            alt={printerName}
+            draggable={false}
+            loading="lazy"
+            className={`h-full w-full select-none object-contain ${snapshotBroken ? 'opacity-0' : ''}`}
+            style={imgStyle}
+            onLoad={() => {
+              frameShown();
+              clearFirstFrameTimer();
+              releaseFrozen();
+              renewalRef.current = 'none';
+              snapshotRetriedRef.current = false;
+              switchRetriesRef.current = 0;
+              setSnapshotBroken(false);
+            }}
+            onError={(e) => {
+              // An img with an empty or missing src is closed, not failed.
+              if (!e.currentTarget.getAttribute('src')) return;
+              if (mode === 'snapshot' && switchRetriesRef.current > 0) {
+                // The camera is restarting after a switch: again shortly.
+                switchRetriesRef.current -= 1;
+                setSnapshotBroken(true);
+                if (switchRetryTimerRef.current !== null) clearTimeout(switchRetryTimerRef.current);
+                switchRetryTimerRef.current = setTimeout(() => {
+                  switchRetryTimerRef.current = null;
+                  setBust((b) => b + 1);
+                }, SWITCH_SNAPSHOT_RETRY_MS);
+                return;
+              }
+              if (mode === 'snapshot' && !snapshotRetriedRef.current) {
+                snapshotRetriedRef.current = true;
+                setSnapshotBroken(true);
+                return;
+              }
+              streamFailed();
+            }}
+          />
+        )}
         <canvas
           ref={frozenRef}
           hidden={!frozen}

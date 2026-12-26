@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.api.routes.settings import get_setting
 from backend.app.core import database
 from backend.app.core.auth import (
     RequireAnyPermissionIfAuthEnabled,
@@ -1730,8 +1731,10 @@ async def camera_h264_stream(
     """
     async with database.async_session() as db:
         printer = await get_printer_or_404(printer_id, db)
+        switched_off = await get_setting(db, "camera_h264") == "false"
     if (
-        not camera_h264.SUPPORTED
+        switched_off
+        or not camera_h264.SUPPORTED
         or is_chamber_image_model(printer.model)
         or (printer.external_camera_enabled and printer.external_camera_url)
     ):

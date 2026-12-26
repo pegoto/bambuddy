@@ -538,6 +538,8 @@ export interface Printer {
   // pattern. A null type means not tracked: the printer accepts any job.
   installed_plate_type?: string | null;
   installed_plate_pattern?: string | null;
+  // What the printer can do, as free-text tags (#1306).
+  capabilities?: string[] | null;
   wear_cost_per_hour: number | null;  // Wear cost per printing hour (#694)
   abrasive_wear_cost_per_hour: number | null;  // Wear cost per printing hour for abrasive filament, null = the normal rate (#3911)
   dispatch_priority: number | null;  // Place in the pick order of any-model jobs, lowest first (#2915)
@@ -563,6 +565,34 @@ export interface PlatePatternInfo {
   label: string;  // "Smooth PEI Plate · Carbon Fiber"
   installed_on: number[];
   waiting_jobs: number;  // pending jobs that asked for this pattern
+}
+
+/** Which spool takes over when one runs out (#4095); none = as the printer is set. */
+export interface BackupPlan {
+  mode: 'pause' | 'material' | 'slots';
+  /** Main tray -> its backup trays, as global tray ids; only for 'slots'. */
+  slots?: Record<string, number[]>;
+}
+
+/** The objects on a sliced plate (#3670). */
+export interface PlateObjects {
+  objects: { id: number; name: string }[];
+  has_top: boolean;
+  has_pick: boolean;
+}
+
+/** What the queue uses of one filament, next to the stock (#1497). */
+export interface FilamentDemandLine {
+  type: string;
+  color: string;
+  name: string;
+  tray_info_idx: string;
+  jobs: number;
+  needed_grams: number;
+  have_grams: number | null;
+  spools: number | null;
+  match: 'exact' | 'color' | null;
+  short_grams: number;
 }
 
 export interface BuildPlateConfig {
@@ -971,6 +1001,8 @@ export interface PrinterStatus {
   // AMS Filament Backup ("auto-switch" to a backup spool when one runs out).
   // true = ON, false = OFF, null = unknown / unsupported (A1 family).
   ams_filament_backup: boolean | null;
+  // Slots the printer lists as each other's backup, as global tray ids (#4095).
+  filament_backup_groups?: number[][] | null;
   // Queue: printer is awaiting user ack that the build plate was cleared after a
   // finished/failed print. Persisted across restarts (#961).
   awaiting_plate_clear: boolean;
@@ -1824,6 +1856,7 @@ export interface AppSettings {
   library_disk_warning_gb: number;
   // Camera view settings
   camera_view_mode: 'window' | 'embedded';
+  camera_h264?: boolean;  // the camera's own H.264 where supported (#2706)
   // Chamber light while the camera is in use (#1655)
   camera_light_mode: 'off' | 'all' | 'selected';
   camera_light_delay: number;  // seconds a snapshot waits after the light came on
@@ -3329,6 +3362,11 @@ export interface PrintQueueItem {
   // derived). required_plate_pattern narrows it to one pattern of that type.
   required_plate_type?: string | null;
   required_plate_pattern?: string | null;
+  // Printer capability tags the job needs (#1306), objects left out from the
+  // start (#3670), and which spools take over at a runout (#4095).
+  required_capabilities?: string[] | null;
+  skip_objects?: number[] | null;
+  backup_plan?: BackupPlan | null;
   // Cross-model alternatives (#671), in priority order. Empty for ordinary
   // items. Present until dispatch resolves one, after which library_file_id and
   // target_model name the candidate that actually ran.
@@ -3537,6 +3575,11 @@ export interface PrintQueueItemCreate {
   // Build plate constraint (#1306). Omit to derive from the file; "any" = none.
   required_plate_type?: string | null;
   required_plate_pattern?: string | null;
+  // Printer capability tags the job needs (#1306), objects left out from the
+  // start (#3670), and which spools take over at a runout (#4095).
+  required_capabilities?: string[] | null;
+  skip_objects?: number[] | null;
+  backup_plan?: BackupPlan | null;
   // Print options
   bed_levelling?: CalibrationMode;
   flow_cali?: CalibrationMode;
@@ -3637,6 +3680,11 @@ export interface PrintQueueItemUpdate {
   // Build plate constraint (#1306). Omit to derive from the file; "any" = none.
   required_plate_type?: string | null;
   required_plate_pattern?: string | null;
+  // Printer capability tags the job needs (#1306), objects left out from the
+  // start (#3670), and which spools take over at a runout (#4095).
+  required_capabilities?: string[] | null;
+  skip_objects?: number[] | null;
+  backup_plan?: BackupPlan | null;
   plate_id?: number | null;  // Plate ID for multi-plate 3MF files
   // Print options
   bed_levelling?: CalibrationMode;
@@ -6200,6 +6248,18 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ plate_type: plateType, pattern }),
     }),
+  setPrinterCapabilities: (printerId: number, capabilities: string[]) =>
+    request<Printer>(`/printers/${printerId}/capabilities`, {
+      method: 'PUT',
+      body: JSON.stringify({ capabilities }),
+    }),
+  getQueueFilamentDemand: () => request<FilamentDemandLine[]>('/queue/filament-demand'),
+  getPlateObjects: (kind: 'archives' | 'library', id: number, plateId: number) =>
+    request<PlateObjects>(`${kind === 'library' ? '/library/files' : '/archives'}/${id}/plate-objects/${plateId}`),
+  getPlateViewUrl: (kind: 'archives' | 'library', id: number, plateId: number, view: 'top' | 'pick') =>
+    withMediaToken(
+      `${API_BASE}${kind === 'library' ? '/library/files' : '/archives'}/${id}/plate-thumbnail/${plateId}?view=${view}`,
+    ),
   // Build plates (#1306)
   getBuildPlates: () => request<BuildPlateConfig>('/build-plates'),
   saveBuildPlates: (data: BuildPlateConfigInput) =>

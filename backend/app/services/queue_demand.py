@@ -23,6 +23,7 @@ from backend.app.models.print_queue import PrintQueueItem, PrintQueueVariant
 from backend.app.services.filament_requirements import extract_filament_requirements
 from backend.app.services.inventory_stock import StockEntry, inventory_stock, stock_in
 from backend.app.services.spool_identity import forced_variant
+from backend.app.utils.filament_names import BUILTIN_FILAMENT_NAMES
 from backend.app.utils.filament_types import canonical_filament_type
 
 _CACHE_SIZE = 256
@@ -33,6 +34,7 @@ _requirements_cache: OrderedDict[tuple, list[dict]] = OrderedDict()
 class DemandLine:
     type: str
     color: str  # "#RRGGBB"
+    name: str  # The make's name when it is known, else the type
     tray_info_idx: str
     jobs: int
     needed_grams: float
@@ -103,6 +105,7 @@ def sum_demand(jobs: Iterable[Iterable[Mapping]], stock: list[StockEntry] | None
             DemandLine(
                 type=type_,
                 color=color,
+                name=BUILTIN_FILAMENT_NAMES.get(idx) or type_,
                 tray_info_idx=idx,
                 jobs=count,
                 needed_grams=round(grams, 1),

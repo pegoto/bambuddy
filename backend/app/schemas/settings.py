@@ -394,6 +394,11 @@ class AppSettings(BaseModel):
         description="Camera view mode: 'window' opens in new browser window, 'embedded' shows overlay on main screen",
     )
 
+    camera_h264: bool = Field(
+        default=True,
+        description="Show the camera's own H.264 video where the browser and the camera support it (#2706)",
+    )
+
     # Preferred slicer application (server-side / API sidecar slicer)
     preferred_slicer: str = Field(
         default="bambu_studio",
@@ -1001,6 +1006,7 @@ class AppSettingsUpdate(BaseModel):
     ha_token: str | None = None
     library_disk_warning_gb: float | None = None
     camera_view_mode: str | None = None
+    camera_h264: bool | None = None
     camera_light_mode: Literal["off", "all", "selected"] | None = None
     # Capped by camera_light.MAX_DELAY_SECONDS: the finish photo's budget
     # has no more to spare.
